@@ -1,9 +1,11 @@
-// Tonight: open a match night, then check players in and out with their energy for the night.
+// Tonight: open a match night, then check players in and out with their energy for the night,
+// and singles or doubles tonight.
 
 import { useState } from 'react';
-import type { Energy } from '../../engine/engine.ts';
+import type { Energy, Pref } from '../../engine/engine.ts';
 import { Avatar } from '../components/Avatar.tsx';
 import { GroupsChoice } from '../components/GroupChoice.tsx';
+import { PrefIcon } from '../components/PrefIcon.tsx';
 import { Dialog, Field, Segmented, SettingRow, Stepper, useConfirm } from '../components/ui.tsx';
 import { capacityLines, formatDate, groupName } from '../format.ts';
 import { go, useNow } from '../hooks.ts';
@@ -11,17 +13,20 @@ import {
   DEFAULT_COURTS,
   MAX_COURTS,
   ROUND_MINUTES,
-  capacity,
   isExpected,
   isHere,
   latestRound,
   localDate,
+  mayUndoCheckIn,
   openSession,
+  tonightsCapacity,
+  tonightsChoice,
+  type CheckIn,
   type Member,
   type Session,
 } from '../model.ts';
 import { useAppState, useDispatch } from '../store.ts';
-import { useStrings } from '../strings.ts';
+import { useStrings, type Strings } from '../strings.ts';
 import { clock, remaining } from '../timer.ts';
 import { MemberForm } from './MemberForm.tsx';
 
@@ -131,8 +136,7 @@ function OpenEvening({ session }: { session: Session }) {
   const [everyone, setEveryone] = useState(false);
 
   const here = state.members.filter((m) => isHere(session.checkIns[m.id]));
-  const skipping = here.filter((m) => session.checkIns[m.id].skip).length;
-  const cap = capacity(here.length, skipping, session.courts, session.softLimit);
+  const cap = tonightsCapacity(state, session);
   const stale = session.date !== localDate(Date.now()) && !staleDismissed;
 
   const q = query.trim().toLowerCase();
@@ -213,11 +217,14 @@ function OpenEvening({ session }: { session: Session }) {
               const status = isHere(c) ? 'here' : c ? 'left' : 'away';
               return (
                 <li key={m.id}>
-                  <button type="button" className="tile" data-status={status} aria-label={`${m.name}, ${t.tonight.status[status]}`} onClick={() => tap(m)}>
+                  <button type="button" className="tile" data-status={status} aria-label={tileLabel(t, m, status, c)} onClick={() => tap(m)}>
                     <Avatar id={m.id} name={m.name} />
                     <span className="tile-text">
                       <span className="tile-name">{m.name}</span>
-                      <span className="tile-group">{groupName(t, groups.get(m.group))}</span>
+                      <span className="tile-group">
+                        {isHere(c) && <ChoiceBadge member={m} checkIn={c} />}
+                        {groupName(t, groups.get(m.group))}
+                      </span>
                     </span>
                     <span className="tile-badges">
                       {status === 'left' && <span className="tile-left">{t.tonight.left}</span>}
@@ -279,6 +286,27 @@ function OpenEvening({ session }: { session: Session }) {
   );
 }
 
+/** What a tile says to a screen reader: the name, here or not, and tonight's choices and badges. */
+function tileLabel(t: Strings, m: Member, status: 'here' | 'left' | 'away', c: CheckIn | undefined): string {
+  const parts = [m.name, t.tonight.status[status]];
+  if (isHere(c)) {
+    const { pref, noSingles } = tonightsChoice(m, c);
+    parts.push(noSingles ? t.noSinglesTonight : t.prefLong[pref]);
+    if (c.energy !== 'normal') parts.push(t.energy[c.energy]);
+    if (c.restOk) parts.push(t.restOk);
+    if (c.skip) parts.push(t.skip);
+  }
+  return parts.join(', ');
+}
+
+/** Tonight's singles/doubles choice, so the organiser sees it at a glance: no singles, or the wish. */
+function ChoiceBadge({ member, checkIn }: { member: Member; checkIn: CheckIn }) {
+  const t = useStrings();
+  const { pref, noSingles } = tonightsChoice(member, checkIn);
+  if (noSingles) return <span className="tile-tag" title={t.noSinglesTonight}>{t.tonight.noSinglesBadge}</span>;
+  return <PrefIcon pref={pref} title={t.prefLong[pref]} />;
+}
+
 /** The round's state, and the way there. */
 function RoundStatus({ session, canPlan }: { session: Session; canPlan: boolean }) {
   const t = useStrings();
@@ -324,7 +352,12 @@ function PlayerSheet({ member, session, onClose, onEdit }: { member: Member; ses
   const dispatch = useDispatch();
   const c = session.checkIns[member.id];
   if (!isHere(c)) return null;
-  const update = (change: { energy?: Energy; restOk?: boolean; skip?: boolean }) => dispatch({ type: 'checkIn/update', memberId: member.id, ...change });
+  const update = (change: { energy?: Energy; restOk?: boolean; skip?: boolean; pref?: Pref; noSingles?: boolean }) =>
+    dispatch({ type: 'checkIn/update', memberId: member.id, ...change });
+  const choice = tonightsChoice(member, c);
+  // "Usually …" when what the sheet shows isn't the member's usual choice.
+  const usualNoSingles = member.noSingles === true;
+  const unusual = choice.noSingles !== usualNoSingles || (!choice.noSingles && choice.pref !== member.pref);
   return (
     <Dialog
       open
@@ -348,6 +381,28 @@ function PlayerSheet({ member, session, onClose, onEdit }: { member: Member; ses
             </button>
           ))}
         </div>
+      </Field>
+      <Field label={t.tonight.choiceTonight} hint={unusual ? (usualNoSingles ? t.tonight.usuallyNoSingles : t.tonight.usually(t.pref[member.pref])) : undefined}>
+        {/* Hidden while singles is off, so there is never "Singles" and "No singles" at once. */}
+        {!choice.noSingles && (
+          <Segmented
+            label={t.tonight.choiceTonight}
+            value={choice.pref}
+            onChange={(pref) => update({ pref })}
+            options={(['singles', 'either', 'doubles'] as Pref[]).map((p) => ({
+              value: p,
+              label: (
+                <>
+                  <PrefIcon pref={p} /> {t.pref[p]}
+                </>
+              ),
+            }))}
+          />
+        )}
+        <label className="toggle">
+          <input type="checkbox" checked={choice.noSingles} onChange={(e) => update({ noSingles: e.target.checked })} />
+          <span>{t.noSinglesTonight}</span>
+        </label>
       </Field>
       <div className="toggles">
         {c.energy === 'easy' && (
@@ -373,7 +428,7 @@ function PlayerSheet({ member, session, onClose, onEdit }: { member: Member; ses
             onClose();
           }}
         >
-          {t.tonight.checkOut}
+          {mayUndoCheckIn(session, member.id) ? t.tonight.undoCheckIn : t.tonight.checkOut}
         </button>
       </div>
     </Dialog>

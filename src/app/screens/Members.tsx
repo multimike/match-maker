@@ -58,6 +58,7 @@ export function Members() {
             {m.name}
             {m.status === 'new' && <span className="new-tag">{t.members.isNew}</span>}
             {partner && <span className="rank-partner" title={t.members.partner}>🤝 {partner.name}</span>}
+            {m.noSingles && <span className="rank-note" title={t.noSinglesLong}>{t.tonight.noSinglesBadge}</span>}
           </span>
           <span className="rank-rating">
             <span className="rank-number">{Math.round(m.rating)}</span>

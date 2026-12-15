@@ -99,6 +99,35 @@ button.court-half:focus-visible {
   box-shadow: 0 0.6cqw 0 rgb(0 0 0 / 18%);
 }
 
+/* Changing players: each name is a button; the tapped one is ringed until the next tap. */
+.tag--button {
+  min-height: 44px;
+  border: 0;
+  font: inherit;
+  font-weight: 750;
+  text-align: left;
+  cursor: pointer;
+}
+
+.tag--button:hover {
+  box-shadow: 0 0 0 0.5cqw var(--nylon), 0 0.6cqw 0 rgb(0 0 0 / 18%);
+}
+
+.tag--button:focus-visible {
+  outline: 0.8cqw solid var(--nylon);
+  outline-offset: 0.3cqw;
+}
+
+.tag--button[aria-pressed='true'] {
+  background: var(--hall);
+  color: var(--line);
+  box-shadow: 0 0 0 0.9cqw var(--nylon);
+}
+
+.tag--button[aria-pressed='true'] .tag-note {
+  color: var(--line);
+}
+
 .tag-avatar.avatar {
   flex: none;
   font-size: 0.55em;
@@ -190,6 +219,7 @@ button.court-half:focus-visible {
 .court-card {
   position: relative;
   display: grid;
+  align-content: start; /* a taller card next to it (one with a note) mustn't stretch the court */
   gap: 10px;
 }
 
@@ -234,6 +264,12 @@ button.court-half:focus-visible {
 .court-card-type {
   color: var(--ink-soft);
   font-size: 0.875rem;
+}
+
+.court-card-note {
+  color: var(--ink-soft);
+  font-size: 0.875rem;
+  font-weight: 700;
 }
 
 .upset-tag {

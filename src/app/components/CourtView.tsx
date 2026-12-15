@@ -1,6 +1,6 @@
 // A badminton court seen from above, to scale (13.40 × 6.10 m), with each player's name tag on
 // their half. The TV display shows it as is; on the organiser's screen each half is a button
-// for picking the winner.
+// for picking the winner, or, while changing players, each name tag is a button instead.
 
 import type { CourtType } from '../../engine/engine.ts';
 import type { CourtResult } from '../model.ts';
@@ -25,6 +25,10 @@ interface CourtViewProps {
   invite?: boolean;
   /** The half the viewer plays on (their phone). */
   mine?: 0 | 1;
+  /** Makes the name tags buttons (changing players). The halves are then never buttons. */
+  onTag?: (id: string) => void;
+  /** The tapped player, lit up until the next tap. */
+  selected?: string;
 }
 
 // Court lines in centimetres: doubles and singles sidelines, long and short service lines,
@@ -53,20 +57,30 @@ function CourtLines() {
 /** Names longer than this get a slightly smaller size, so more of them fit on one line. */
 const LONG_NAME = 9;
 
-function NameTag({ tag }: { tag: Tag }) {
-  return (
-    <span className={`tag${tag.name.length > LONG_NAME ? ' tag--long' : ''}`}>
+function NameTag({ tag, onTag, selected }: { tag: Tag; onTag?: (id: string) => void; selected?: boolean }) {
+  const className = `tag${tag.name.length > LONG_NAME ? ' tag--long' : ''}`;
+  const content = (
+    <>
       <Avatar id={tag.id} name={tag.name} className="tag-avatar" />
       <span className="tag-text">
         {/* An initial after the name stays with it: "Mikael N", never "Mikael" over "N". */}
         <span className="tag-name">{tag.name.replace(/ (\S{1,2})$/, '\u00a0$1')}</span>
         {tag.note && <span className="tag-note">{tag.note}</span>}
       </span>
-    </span>
+    </>
+  );
+  return onTag ? (
+    <button type="button" className={`${className} tag--button`} aria-pressed={selected} data-tag={tag.id} onClick={() => onTag(tag.id)}>
+      {content}
+    </button>
+  ) : (
+    <span className={className}>{content}</span>
   );
 }
 
-export function CourtView({ type, sides, result, winLabel, onPick, invite, mine }: CourtViewProps) {
+export function CourtView({ type, sides, result, winLabel, onPick: pick, invite, mine, onTag, selected }: CourtViewProps) {
+  // No buttons inside buttons: tapping names and tapping halves never go together.
+  const onPick = onTag ? undefined : pick;
   const winner = result?.winner ?? null;
   return (
     <div className={`court court--${type}`} data-winner={winner ?? 'none'} data-invite={invite || undefined}>
@@ -74,7 +88,7 @@ export function CourtView({ type, sides, result, winLabel, onPick, invite, mine 
       {sides.map((side, s) => {
         const content = (
           <>
-            {side.map((tag) => <NameTag key={tag.id} tag={tag} />)}
+            {side.map((tag) => <NameTag key={tag.id} tag={tag} onTag={onTag} selected={selected === tag.id} />)}
             {winner === s && (
               <span className="win-badge">
                 <Shuttle size="1.1em" /> {winLabel}

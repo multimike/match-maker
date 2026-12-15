@@ -1,7 +1,9 @@
-// The round: make it, start it, run the timer, and enter who won. After saving, the round's
-// results stay up (with rating changes) until the next round is made, and can be corrected.
+// The round: make it, start it, run the timer, and enter who won. Players can be swapped by
+// hand: straight away while the round is planned, behind "Change players" while it's on. After
+// saving, the round's results stay up (with rating changes) until the next round is made, and
+// can be corrected.
 
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Avatar } from '../components/Avatar.tsx';
 import { CourtCard } from '../components/CourtCard.tsx';
 import type { Tag } from '../components/CourtView.tsx';
@@ -9,8 +11,9 @@ import { Confetti } from '../components/Shuttle.tsx';
 import { useConfirm } from '../components/ui.tsx';
 import { capacityLines, joinNames, signed } from '../format.ts';
 import { go, openTvWindow, useNow } from '../hooks.ts';
-import { capacity, isHere, latestRound, openSession, type AppState, type Round, type Session } from '../model.ts';
+import { isHere, latestRound, openSession, tonightsCapacity, tonightsChoice, tonightsPlayers, type AppState, type Round, type Session } from '../model.ts';
 import { isUpset } from '../results.ts';
+import { lineupChange, placeOf, type LineupAction, type LineupChange } from '../state.ts';
 import { useAppState, useDispatch } from '../store.ts';
 import { useStrings, type Strings } from '../strings.ts';
 import { clock, remaining, timerPhase } from '../timer.ts';
@@ -32,7 +35,10 @@ export function RoundScreen() {
     );
   }
   const round = latestRound(session);
-  return round && round.status !== 'done' ? <ActiveRound session={session} round={round} /> : <NextRound session={session} last={round} />;
+  // Keyed by status too, so starting the round drops a half-made swap.
+  return round && round.status !== 'done'
+    ? <ActiveRound key={`${round.id}:${round.status}`} session={session} round={round} />
+    : <NextRound session={session} last={round} />;
 }
 
 /** Name tags for a court's two sides. */
@@ -47,9 +53,7 @@ function NextRound({ session, last }: { session: Session; last?: Round }) {
   const t = useStrings();
   const state = useAppState();
   const dispatch = useDispatch();
-  const here = state.members.filter((m) => isHere(session.checkIns[m.id]));
-  const skipping = here.filter((m) => session.checkIns[m.id].skip).length;
-  const cap = capacity(here.length, skipping, session.courts, session.softLimit);
+  const cap = tonightsCapacity(state, session);
   const next = (last?.number ?? 0) + 1;
   return (
     <div className="page">
@@ -121,13 +125,39 @@ function ActiveRound({ session, round }: { session: Session; round: Round }) {
   const confirm = useConfirm();
   const sides = useSides(state);
   const playing = round.status === 'playing';
+  const [changing, setChanging] = useState(false);
+  const [picked, setPicked] = useState<string | null>(null);
+  // The last change, said out loud for screen readers and shown in place of the hint.
+  const [said, setSaid] = useState('');
+  // Courts changed by hand here: only they get the soft "prefers doubles" note, since the
+  // engine's own singles places are its intended rotation.
+  const [touched, setTouched] = useState<number[]>([]);
+  // After a swap the tapped tag's court remounts (it's keyed by its players), so focus would
+  // fall back to the page: it goes to the player who has just moved there instead.
+  const [focusId, setFocusId] = useState<string | null>(null);
+  const page = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!focusId) return;
+    page.current?.querySelector<HTMLElement>(`[data-tag="${CSS.escape(focusId)}"]`)?.focus();
+    setFocusId(null);
+  }, [focusId, round]);
+  const editable = !playing || changing;
   const rating = new Map(state.members.map((m) => [m.id, Math.round(m.rating)]));
+  const name = (id: string) => state.members.find((m) => m.id === id)?.name ?? t.removed;
+  const gone = (id: string) => !isHere(session.checkIns[id]);
+  const note = (id: string) => (gone(id) ? t.rounds.goneNote : rating.has(id) ? String(rating.get(id)) : undefined);
 
   const planned = new Set(round.players.map((p) => p.id));
-  const leftNames = round.players
-    .filter((p) => !isHere(session.checkIns[p.id]))
-    .map((p) => state.members.find((m) => m.id === p.id)?.name ?? t.removed);
-  const newcomers = Object.values(session.checkIns).filter((c) => isHere(c) && !planned.has(c.memberId)).length;
+  // Gone home but still in the round: on a court someone has to take over; resting they only
+  // need taking out.
+  const leftNames = round.players.filter((p) => gone(p.id) && placeOf(round, p.id).at === 'court').map((p) => name(p.id));
+  const leftResting = round.resting.filter(gone).map(name);
+  // Here tonight but in neither a court nor resting: came after the round was made, or taken out.
+  const notInRound = tonightsPlayers(state, session).map((p) => p.id).filter((id) => placeOf(round, id).at === 'out');
+  const newcomers = notInRound.filter((id) => !planned.has(id)).length;
+  // A pick that has since gone home (and so left the not-in-round list) is dropped.
+  const pick = picked && (placeOf(round, picked).at !== 'out' || notInRound.includes(picked)) ? picked : null;
+  const pickedAt = pick ? placeOf(round, pick).at : null;
   // Only when it matters: more courts for a round that used all it had, or fewer than it needs.
   const courtChange = round.courtsAvailable === undefined
     ? 0
@@ -135,6 +165,7 @@ function ActiveRound({ session, round }: { session: Session; round: Round }) {
       ? session.courts - round.courtsAvailable
       : session.courts < round.courts.length ? session.courts - round.courts.length : 0;
   const missing = round.results.filter((r) => r.winner === null).length;
+  const { noSinglesNames, changedNames } = choiceChanges(state, session, round);
 
   const save = async () => {
     if (missing === 0 || (await confirm({ ...t.rounds.missingConfirm(missing), ok: t.rounds.saveAnyway, danger: false }))) {
@@ -145,9 +176,64 @@ function ActiveRound({ session, round }: { session: Session; round: Round }) {
   const discard = async () => {
     if (await confirm({ ...t.rounds.discardConfirm(round.number), ok: t.rounds.discard })) dispatch({ type: 'round/discard' });
   };
+  const shuffle = async () => {
+    if (!round.edited || (await confirm({ ...t.rounds.shuffleConfirm, ok: t.rounds.shuffle }))) dispatch({ type: 'round/plan' });
+  };
+
+  // Asks before a swap clears a result, or puts someone out of singles tonight on a singles court.
+  const mayChange = async (change: LineupChange) => {
+    const scored = playing ? change.courts.filter((i) => round.results[i].winner !== null || round.results[i].score) : [];
+    if (scored.length > 0 && !(await confirm({ ...t.rounds.clearResultConfirm(scored.map((i) => i + 1)), ok: t.rounds.swapAnyway }))) return false;
+    const intoSingles = singlesIds(change.round).filter((id) => !singlesIds(round).includes(id));
+    for (const id of intoSingles) {
+      const member = state.members.find((m) => m.id === id);
+      if (member && tonightsChoice(member, session.checkIns[id]).noSingles) {
+        if (!(await confirm({ ...t.rounds.noSinglesConfirm(member.name), ok: t.rounds.swapAnyway, danger: false }))) return false;
+      }
+    }
+    return true;
+  };
+  const tap = async (id: string) => {
+    setSaid('');
+    if (!pick || pick === id) {
+      setPicked(pick === id ? null : id);
+      return;
+    }
+    const action: LineupAction = { type: 'round/swap', roundId: round.id, a: pick, b: id };
+    const change = lineupChange(state, action);
+    // Partners, or two resting: nothing to swap, so the new tap is the pick instead.
+    if (!change) {
+      setPicked(id);
+      return;
+    }
+    if (!(await mayChange(change))) return;
+    dispatch(action);
+    setPicked(null);
+    setTouched((courts) => [...new Set([...courts, ...change.courts])]);
+    setFocusId(pick);
+    setSaid(t.rounds.swapped(name(pick), name(id)));
+  };
+  const move = (to: 'rest' | 'out') => {
+    if (!pick) return;
+    dispatch({ type: 'round/move', roundId: round.id, id: pick, to });
+    setPicked(null);
+    setFocusId(pick);
+    setSaid(to === 'rest' ? t.rounds.rested(name(pick)) : t.rounds.tookOut(name(pick)));
+  };
+  // While changing players, a singles court changed by hand says who on it would rather play doubles.
+  const courtNote = (court: Round['courts'][number], i: number) => {
+    if (!editable || court.type !== 'singles' || !touched.includes(i)) return undefined;
+    const doubles = court.sides.flat().filter((id) => {
+      const member = state.members.find((m) => m.id === id);
+      const choice = member && tonightsChoice(member, session.checkIns[id]);
+      return choice && !choice.noSingles && choice.pref === 'doubles';
+    });
+    return doubles.length > 0 ? doubles.map((id) => t.rounds.prefersDoubles(name(id))).join(' ') : undefined;
+  };
+  const tagProps = editable ? { onTag: (id: string) => void tap(id), selected: pick ?? undefined } : {};
 
   return (
-    <div className="page">
+    <div className="page" ref={page}>
       <header className="page-head">
         <div>
           <h1 className="page-title">{t.round(round.number)}</h1>
@@ -159,7 +245,7 @@ function ActiveRound({ session, round }: { session: Session; round: Round }) {
           </button>
           {!playing && (
             <>
-              <button type="button" className="button button--quiet" onClick={() => dispatch({ type: 'round/plan' })}>
+              <button type="button" className="button button--quiet" onClick={shuffle}>
                 {t.rounds.shuffle}
               </button>
               <button type="button" className="button button--primary button--big" onClick={() => dispatch({ type: 'round/start' })}>
@@ -170,37 +256,85 @@ function ActiveRound({ session, round }: { session: Session; round: Round }) {
         </div>
       </header>
 
-      {!playing && (leftNames.length > 0 || newcomers > 0 || courtChange !== 0) && (
+      {!playing && (leftNames.length > 0 || leftResting.length > 0 || newcomers > 0 || courtChange !== 0 || noSinglesNames.length > 0 || changedNames.length > 0) && (
         <div className="notice">
+          {noSinglesNames.length > 0 && <span>{t.rounds.noSinglesSince(joinNames(noSinglesNames, t.and), noSinglesNames.length)}</span>}
           {courtChange !== 0 && <span>{t.rounds.courtsSince(courtChange)}</span>}
-          {leftNames.length > 0 && <span>{t.rounds.leftSince(joinNames(leftNames, t.and))}</span>}
+          {leftNames.length > 0 && <span>{t.rounds.leftSince(joinNames(leftNames, t.and), leftNames.length)}</span>}
+          {leftResting.length > 0 && <span>{t.rounds.leftResting(joinNames(leftResting, t.and), leftResting.length)}</span>}
           {newcomers > 0 && <span>{t.rounds.newSince(newcomers)}</span>}
+          {changedNames.length > 0 && <span>{t.rounds.prefSince(joinNames(changedNames, t.and))}</span>}
+        </div>
+      )}
+
+      {playing && leftNames.length > 0 && (
+        <div className="notice">
+          <span>{t.rounds.leftDuring(joinNames(leftNames, t.and))}</span>
         </div>
       )}
 
       {playing && <TimerPanel round={round} />}
 
-      {playing && (
+      {playing ? (
         <div className="results-head">
-          <h2 className="section-title">{t.rounds.whoWon}</h2>
-          <p className="field-hint">{t.rounds.whoWonHint}</p>
+          <h2 className="section-title">{changing ? t.rounds.changePlayers : t.rounds.whoWon}</h2>
+          <p className="field-hint" aria-live="polite">{changing ? said || t.rounds.changeHint : t.rounds.whoWonHint}</p>
+          <button
+            type="button"
+            className={`button ${changing ? 'button--primary' : 'button--quiet'} results-head-toggle`}
+            aria-pressed={changing}
+            onClick={() => {
+              setChanging(!changing);
+              setPicked(null);
+              setSaid('');
+            }}
+          >
+            {changing ? t.done : t.rounds.changePlayers}
+          </button>
         </div>
+      ) : (
+        <p className="field-hint change-hint" aria-live="polite">{said || t.rounds.changeHint}</p>
       )}
 
       <div className="court-grid">
         {round.courts.map((court, i) => (
           <CourtCard
-            key={i}
+            // By its players, so a swap starts the score entry afresh.
+            key={`${i}:${court.sides.map((side) => side.join(',')).join('|')}`}
             number={i + 1}
             court={court}
-            sides={sides(court.sides, (id) => (rating.has(id) ? String(rating.get(id)) : undefined))}
+            sides={sides(court.sides, note)}
             result={round.results[i]}
-            onResult={playing ? (result) => dispatch({ type: 'result/set', roundId: round.id, court: i, result }) : undefined}
+            onResult={playing && !changing ? (result) => dispatch({ type: 'result/set', roundId: round.id, court: i, result }) : undefined}
+            note={courtNote(court, i)}
+            {...tagProps}
           />
         ))}
       </div>
 
-      <Resting ids={round.resting} state={state} />
+      <Resting ids={round.resting} state={state} note={(id) => (gone(id) ? t.rounds.goneNote : undefined)} {...tagProps} />
+      {notInRound.length > 0 && <NameList title={t.rounds.notInRound} ids={notInRound} state={state} {...tagProps} />}
+
+      {pick && (
+        <div className="swap-bar">
+          <span className="swap-bar-text">{t.rounds.picked(name(pick))}</span>
+          <span className="swap-bar-actions">
+            {pickedAt === 'out' && (
+              <button type="button" className="button button--quiet" onClick={() => move('rest')}>
+                {t.rounds.toRest}
+              </button>
+            )}
+            {pickedAt === 'rest' && (
+              <button type="button" className="button button--quiet" onClick={() => move('out')}>
+                {t.rounds.takeOut}
+              </button>
+            )}
+            <button type="button" className="button button--quiet" onClick={() => setPicked(null)}>
+              {t.cancel}
+            </button>
+          </span>
+        </div>
+      )}
 
       <footer className="round-foot">
         <button type="button" className="button button--danger-quiet" onClick={discard}>
@@ -217,6 +351,39 @@ function ActiveRound({ session, round }: { session: Session; round: Round }) {
       </footer>
     </div>
   );
+}
+
+/**
+ * Players whose singles/doubles choice for tonight has changed since the round was made:
+ * those now out of singles but on a singles court, and everyone else who changed and whose
+ * place in the round doesn't already fit the new choice (a swap may have seen to it). The round
+ * stays as it is until the organiser swaps or shuffles.
+ */
+function choiceChanges(state: AppState, session: Session, round: Round): { noSinglesNames: string[]; changedNames: string[] } {
+  const members = new Map(state.members.map((m) => [m.id, m]));
+  const inSingles = new Set(round.courts.filter((c) => c.type === 'singles').flatMap((c) => c.sides.flat()));
+  const noSinglesNames: string[] = [];
+  const changedNames: string[] = [];
+  for (const p of round.players) {
+    const member = members.get(p.id);
+    const checkIn = session.checkIns[p.id];
+    if (!member || !isHere(checkIn)) continue;
+    const now = tonightsChoice(member, checkIn);
+    if (now.noSingles && inSingles.has(p.id)) {
+      noSinglesNames.push(member.name);
+      continue;
+    }
+    // The wish doesn't count while singles is off altogether.
+    const changed = now.noSingles !== (p.noSingles === true) || (!now.noSingles && now.pref !== (p.pref ?? member.pref));
+    const onCourt = round.courts.some((c) => c.sides.flat().includes(p.id));
+    const fits = !onCourt || now.noSingles || now.pref === 'either' || (now.pref === 'singles') === inSingles.has(p.id);
+    if (changed && !fits) changedNames.push(member.name);
+  }
+  return { noSinglesNames, changedNames };
+}
+
+function singlesIds(round: Pick<Round, 'courts'>): string[] {
+  return round.courts.filter((c) => c.type === 'singles').flatMap((c) => c.sides.flat());
 }
 
 function timerNote(t: Strings, phase: ReturnType<typeof timerPhase>): string {
@@ -272,20 +439,49 @@ function TimerPanel({ round }: { round: Round }) {
   );
 }
 
-export function Resting({ ids, state }: { ids: string[]; state: AppState }) {
+interface NameListProps {
+  ids: string[];
+  state: AppState;
+  /** Small text after a name, e.g. that the player has gone home. */
+  note?: (id: string) => string | undefined;
+  /** Changing players: the names are buttons. */
+  onTag?: (id: string) => void;
+  selected?: string;
+}
+
+export function Resting(props: NameListProps) {
+  const t = useStrings();
+  return <NameList {...props} title={`💤 ${props.ids.length ? t.resting : t.nobodyRests}`} />;
+}
+
+function NameList({ title, ids, state, note, onTag, selected }: NameListProps & { title: string }) {
   const t = useStrings();
   const names = new Map(state.members.map((m) => [m.id, m.name]));
   return (
     <section className="resting">
-      <h2 className="resting-title">💤 {ids.length ? t.resting : t.nobodyRests}</h2>
+      <h2 className="resting-title">{title}</h2>
       {ids.length > 0 && (
         <ul className="resting-list">
-          {ids.map((id) => (
-            <li key={id} className="resting-name">
-              <Avatar id={id} name={names.get(id) ?? '?'} />
-              {names.get(id) ?? t.removed}
-            </li>
-          ))}
+          {ids.map((id) => {
+            const content = (
+              <>
+                <Avatar id={id} name={names.get(id) ?? '?'} />
+                {names.get(id) ?? t.removed}
+                {note?.(id) && <span className="resting-note">{note(id)}</span>}
+              </>
+            );
+            return (
+              <li key={id} className={onTag ? undefined : 'resting-name'}>
+                {onTag ? (
+                  <button type="button" className="resting-name" aria-pressed={selected === id} data-tag={id} onClick={() => onTag(id)}>
+                    {content}
+                  </button>
+                ) : (
+                  content
+                )}
+              </li>
+            );
+          })}
         </ul>
       )}
     </section>

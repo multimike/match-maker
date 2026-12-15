@@ -198,12 +198,13 @@ function WhoAreYou({ client, members, groups, session }: WhoAreYouProps) {
   );
 }
 
-function PrefChoice({ value, onChange }: { value: Pref; onChange: (pref: Pref) => void }) {
+function PrefChoice({ value, onChange, label: given }: { value: Pref; onChange: (pref: Pref) => void; label?: string }) {
   const t = useStrings();
+  const label = given ?? t.phone.prefers;
   return (
-    <Field label={t.phone.prefers}>
+    <Field label={label}>
       <Segmented
-        label={t.phone.prefers}
+        label={label}
         value={value}
         onChange={onChange}
         options={(['singles', 'either', 'doubles'] as Pref[]).map((p) => ({
@@ -216,6 +217,32 @@ function PrefChoice({ value, onChange }: { value: Pref; onChange: (pref: Pref) =
         }))}
       />
     </Field>
+  );
+}
+
+interface Choice {
+  pref: Pref;
+  noSingles: boolean;
+}
+
+/** What the organiser's device goes by tonight: the check-in's choice, or else the usual one. */
+function choiceNow(me: Member, checkIn?: Partial<Choice>): Choice {
+  return { pref: checkIn?.pref ?? me.pref, noSingles: checkIn?.noSingles ?? me.noSingles === true };
+}
+
+/** Singles or doubles, tonight only: the wish, and "not playing singles" as a rule above it. */
+function SinglesChoice({ value, onChange }: { value: Choice; onChange: (change: Partial<Choice>) => void }) {
+  const t = useStrings();
+  return (
+    <>
+      {/* Hidden while singles is off, so there is never "Singles" and "No singles" at once. */}
+      {!value.noSingles && <PrefChoice label={t.phone.prefersTonight} value={value.pref} onChange={(pref) => onChange({ pref })} />}
+      <label className="toggle">
+        <input type="checkbox" checked={value.noSingles} onChange={(e) => onChange({ noSingles: e.target.checked })} />
+        <span>{t.noSinglesTonight}</span>
+      </label>
+      <p className="field-hint">{t.phone.choiceHint}</p>
+    </>
   );
 }
 
@@ -353,6 +380,9 @@ function Home({ client, me, state }: { client: PlayerClient; me: Member; state: 
   const session = state.live.session;
   const checkIn = session?.checkIns[me.id];
   const hideRating = hidesRating(state.groups, me);
+  // Checking out before playing undoes the check-in, so the live view forgets the player: this
+  // phone remembers it checked out, to say so instead of looking as if nothing happened.
+  const [checkedOut, setCheckedOut] = useState(false);
   return (
     <>
       <MeCard client={client} me={me} ranked={hideRating ? null : ranking(state.members, state.groups)} checkIn={checkIn} />
@@ -362,10 +392,10 @@ function Home({ client, me, state }: { client: PlayerClient; me: Member; state: 
         <>
           {session.friendly && <p className="phone-friendly phone-friendly--light">{t.phone.friendly}</p>}
           <RoundView client={client} me={me} round={session.round} members={state.members} hideRating={hideRating} />
-          <TonightCard client={client} me={me} checkIn={checkIn} />
+          <TonightCard client={client} me={me} checkIn={checkIn} onCheckedOut={() => setCheckedOut(true)} />
         </>
       ) : (
-        <CheckIn client={client} me={me} session={session} left={checkIn !== undefined} />
+        <CheckIn client={client} me={me} session={session} before={checkIn} left={checkIn !== undefined || checkedOut} />
       )}
     </>
   );
@@ -423,16 +453,28 @@ function EnergyChoice({ value, onChange }: { value: Energy; onChange: (energy: E
   );
 }
 
-function CheckIn({ client, me, session, left }: { client: PlayerClient; me: Member; session: LiveSession; left: boolean }) {
+/** `before`: tonight's check-in of a player who checked out and is back. */
+function CheckIn({ client, me, session, before, left }: { client: PlayerClient; me: Member; session: LiveSession; before?: LiveCheckIn; left: boolean }) {
   const t = useStrings();
   const [energy, setEnergy] = useState<Energy>('normal');
   const [restOk, setRestOk] = useState(false);
+  // What the organiser's device would go by anyway, kept live, and what the player has touched:
+  // only a touched field that differs is sent, so the organiser changing the usual setting
+  // meanwhile never turns into a tonight-only choice the player didn't make.
+  const asIs = choiceNow(me, before);
+  const [touched, setTouched] = useState<Partial<Choice>>({});
+  const choice = { ...asIs, ...touched };
   const [sentAt, setSentAt] = useState<number | null>(null);
   const now = useNow(sentAt !== null, 1000);
 
   const send = () => {
     setSentAt(Date.now());
-    client.send({ type: 'checkIn', memberId: me.id, energy, restOk: energy === 'easy' && restOk }).catch(() => setSentAt(null));
+    // Only what differs, so a plain check-in also works with security rules from before the choice.
+    const changed = {
+      ...(touched.pref !== undefined && touched.pref !== asIs.pref ? { pref: touched.pref } : {}),
+      ...(touched.noSingles !== undefined && touched.noSingles !== asIs.noSingles ? { noSingles: touched.noSingles } : {}),
+    };
+    client.send({ type: 'checkIn', memberId: me.id, energy, restOk: energy === 'easy' && restOk, ...changed }).catch(() => setSentAt(null));
   };
 
   return (
@@ -448,6 +490,7 @@ function CheckIn({ client, me, session, left }: { client: PlayerClient; me: Memb
           <span>{REST_OK_EMOJI} {t.restOk}</span>
         </label>
       )}
+      <SinglesChoice value={choice} onChange={(change) => setTouched((c) => ({ ...c, ...change }))} />
       <button type="button" className="button button--primary button--huge button--wide" disabled={sentAt !== null} onClick={send}>
         {sentAt !== null ? t.phone.checkingIn : left ? t.phone.checkInAgain : t.phone.imHere}
       </button>
@@ -465,7 +508,10 @@ function RoundView({ client, me, round, members, hideRating }: { client: PlayerC
     const resting = round.resting.includes(me.id);
     return <Hero icon={resting ? REST_EMOJI : undefined} title={resting ? t.phone.resting : t.phone.nextRound} lead={resting ? t.phone.restingHint : t.round(round.number + 1)} />;
   }
-  return <CourtTicket key={round.id} client={client} me={me} round={round} index={index} members={members} />;
+  // A fresh ticket when the organiser moves the player or changes their court, so a result sent
+  // for the old court never shows on the new one.
+  const court = round.courts[index];
+  return <CourtTicket key={`${round.id}:${index}:${court.sides.map((side) => side.join(',')).join('|')}`} client={client} me={me} round={round} index={index} members={members} />;
 }
 
 function Hero({ icon, title, lead }: { icon?: string; title: string; lead: string }) {
@@ -493,10 +539,22 @@ function CourtTicket({ client, me, round, index, members }: { client: PlayerClie
   const live = round.results[index] ?? { winner: null };
   const key = JSON.stringify(live);
   const [sent, setSent] = useState<{ key: string; result: CourtResult } | null>(null);
+  const [failed, setFailed] = useState(false);
   const result = sent?.key === key ? sent.result : live;
+  const mine = court.sides[0].includes(me.id) ? 0 : 1;
   const send = (next: CourtResult) => {
-    setSent({ key, result: next });
-    void client.send({ type: 'result', memberId: me.id, roundId: round.id, court: index, winner: next.winner, ...(next.score ? { score: next.score } : {}) });
+    const mark = { key, result: next };
+    setSent(mark);
+    setFailed(false);
+    const request = { type: 'result', memberId: me.id, roundId: round.id, court: index, winner: next.winner, ...(next.score ? { score: next.score } : {}) } as const;
+    client.send({ ...request, side: mine })
+      // Security rules from before `side` refuse it: once more without, as older phones send it.
+      .catch((error: unknown) => (isDenied(error) ? client.send(request) : Promise.reject(error)))
+      .catch(() => {
+        // Not sent: show what the organiser's device has, and say so.
+        setSent((s) => (s === mark ? null : s));
+        setFailed(true);
+      });
   };
   const level = !!result.score && winnerFromScore(result.score) === null && result.winner === null;
 
@@ -522,12 +580,13 @@ function CourtTicket({ client, me, round, index, members }: { client: PlayerClie
         )}
       </header>
       {status && <p className="ticket-status">{status}</p>}
+      {failed && <p className="ticket-status" role="alert">{t.phone.notSent}</p>}
       <CourtView
         type={court.type}
         sides={sides}
         result={result}
         winLabel={t.rounds.win}
-        mine={court.sides[0].includes(me.id) ? 0 : 1}
+        mine={mine}
         invite={level}
         onPick={playing ? (side) => send(pickWinner(result, side)) : undefined}
       />
@@ -563,9 +622,17 @@ function RoundDone({ round, me, index, hideRating }: { round: LiveRound; me: Mem
   );
 }
 
-type Tweak = Partial<Pick<LiveCheckIn, 'energy' | 'restOk' | 'skip'>>;
+type Tweak = Partial<Pick<LiveCheckIn, 'energy' | 'restOk' | 'skip' | 'pref' | 'noSingles'>>;
 
-function TonightCard({ client, me, checkIn }: { client: PlayerClient; me: Member; checkIn: LiveCheckIn }) {
+/** How long a change sent from the Tonight card may wait for the live view before it's dropped. */
+const SETTLE_MS = 15_000;
+
+/** Refused by the security rules (deployed rules older than the app). */
+function isDenied(error: unknown): boolean {
+  return typeof error === 'object' && error !== null && (error as { code?: unknown }).code === 'permission-denied';
+}
+
+function TonightCard({ client, me, checkIn, onCheckedOut }: { client: PlayerClient; me: Member; checkIn: LiveCheckIn; onCheckedOut: () => void }) {
   const t = useStrings();
   const confirm = useConfirm();
   // Changes show straight away; each is dropped once the live view says the same.
@@ -576,10 +643,25 @@ function TonightCard({ client, me, checkIn }: { client: PlayerClient; me: Member
       return Object.keys(left).length === Object.keys(p).length ? p : left;
     });
   }, [checkIn]);
-  const shown = { ...checkIn, ...pending };
+  const [failed, setFailed] = useState(false);
+  // An organiser's app from before tonight's choice sends none: the usual one, then.
+  const shown = { ...checkIn, ...choiceNow(me, checkIn), ...pending };
+  const drop = (change: Tweak) => setPending((p) => {
+    const left = Object.fromEntries(Object.entries(p).filter(([k, v]) => change[k as keyof Tweak] !== v));
+    return Object.keys(left).length === Object.keys(p).length ? p : left;
+  });
   const update = (change: Tweak) => {
     setPending((p) => ({ ...p, ...change }));
-    void client.send({ type: 'update', memberId: me.id, ...change });
+    setFailed(false);
+    client.send({ type: 'update', memberId: me.id, ...change }).then(
+      // Taken, but if the organiser's device never shows it (an app from before the field), the
+      // card goes back to what the live view says rather than look applied.
+      () => void window.setTimeout(() => drop(change), SETTLE_MS),
+      () => {
+        drop(change);
+        setFailed(true);
+      },
+    );
   };
 
   return (
@@ -596,11 +678,13 @@ function TonightCard({ client, me, checkIn }: { client: PlayerClient; me: Member
         <input type="checkbox" checked={shown.skip} onChange={(e) => update({ skip: e.target.checked })} />
         <span>{REST_EMOJI} {t.skip}</span>
       </label>
+      <SinglesChoice value={shown} onChange={update} />
+      {failed && <p className="field-hint" role="alert">{t.phone.notSent}</p>}
       <button
         type="button"
         className="button button--danger-quiet phone-checkout"
         onClick={async () => {
-          if (await confirm({ ...t.phone.checkOutConfirm, ok: t.phone.checkOut, danger: false })) void client.send({ type: 'checkOut', memberId: me.id });
+          if (await confirm({ ...t.phone.checkOutConfirm, ok: t.phone.checkOut, danger: false })) void client.send({ type: 'checkOut', memberId: me.id }).then(onCheckedOut, () => {});
         }}
       >
         {t.phone.checkOut}

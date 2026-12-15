@@ -149,28 +149,37 @@ service cloud.firestore {
         && (!('consent' in r) || r.consent == true);
     }
 
+    // Tonight's singles/doubles choice, which a phone sends only when it isn't the usual one.
+    function tonightsChoice(r) {
+      return (!('pref' in r) || pref(r.pref)) && (!('noSingles' in r) || r.noSingles is bool);
+    }
+
     function checkInRequest(r) {
-      return r.type == 'checkIn' && r.keys().hasOnly(baseKeys().concat(['energy', 'restOk']))
-        && energy(r.energy) && r.restOk is bool;
+      return r.type == 'checkIn' && r.keys().hasOnly(baseKeys().concat(['energy', 'restOk', 'pref', 'noSingles']))
+        && energy(r.energy) && r.restOk is bool && tonightsChoice(r);
     }
 
     function updateRequest(r) {
-      return r.type == 'update' && r.keys().hasOnly(baseKeys().concat(['energy', 'restOk', 'skip']))
+      return r.type == 'update' && r.keys().hasOnly(baseKeys().concat(['energy', 'restOk', 'skip', 'pref', 'noSingles']))
         && (!('energy' in r) || energy(r.energy))
         && (!('restOk' in r) || r.restOk is bool)
-        && (!('skip' in r) || r.skip is bool);
+        && (!('skip' in r) || r.skip is bool)
+        && tonightsChoice(r);
     }
 
     function checkOutRequest(r) {
       return r.type == 'checkOut' && r.keys().hasOnly(baseKeys());
     }
 
+    // `side` is the half the player is on, so a result sent just before the organiser swapped
+    // them across the net can be dropped. Older phones leave it out.
     function resultRequest(r) {
-      return r.type == 'result' && r.keys().hasOnly(baseKeys().concat(['roundId', 'court', 'winner', 'score']))
+      return r.type == 'result' && r.keys().hasOnly(baseKeys().concat(['roundId', 'court', 'winner', 'score', 'side']))
         && validId(r.roundId)
         && r.court is int && r.court >= 0 && r.court < 20
         && (r.winner == null || r.winner in [0, 1])
-        && (!('score' in r) || (r.score is list && r.score.size() == 2 && r.score[0] is int && r.score[1] is int));
+        && (!('score' in r) || (r.score is list && r.score.size() == 2 && r.score[0] is int && r.score[1] is int))
+        && (!('side' in r) || (r.side is int && r.side in [0, 1]));
     }
   }
 }

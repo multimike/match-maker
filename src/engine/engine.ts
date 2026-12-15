@@ -35,6 +35,8 @@ export interface Player {
   restOk?: boolean;
   /** Rests this round ("skip next round"). */
   skip?: boolean;
+  /** Never in singles tonight (an injury, a competition tomorrow). A rule, not a wish like `pref`. */
+  noSingles?: boolean;
 }
 
 export interface Court {
@@ -123,7 +125,18 @@ export const WEIGHTS = {
   // Singles or doubles according to preference and a fair share over the evening. Someone
   // who prefers doubles only plays singles when levels leave no reasonable alternative.
   type: 2,
-  prefersDoubles: 10,
+  prefersDoubles: 30,
+  // Each singles a doubles-preferring player has already played tonight makes the next one this
+  // much costlier, so forced singles places rotate instead of landing on the player whose level
+  // fits singles best (the strongest player, who can never play up, would otherwise get most).
+  repeatSingles: 20,
+  // A player who may not play singles tonight. The search never puts them there (see anneal);
+  // this only backs that up. Finite, because the search subtracts costs.
+  noSingles: 1000,
+  // Shuffle again: each player put in singles again who was in singles in the line-up being
+  // replaced, and a third of it for each pair of partners kept from it (fixed pairs excepted),
+  // so the organiser gets a different line-up instead of the same best one.
+  reshuffle: 15,
   // How much each preference wants singles, for choosing how many singles courts to run and
   // sharing the places out fairly.
   singlesWant: { singles: 1, either: 0.5, doubles: 0 } as Record<Pref, number>,
@@ -188,6 +201,20 @@ export interface PlanInput {
   today?: number;
   random?: Random;
   weights?: WeightOverrides;
+  /** The planned round this one replaces ("Shuffle again"): the new one avoids repeating it. */
+  avoid?: Court[];
+}
+
+/**
+ * How many of the available players (not skipping) can play a round: an even number, at most
+ * four per court. An even number that isn't a multiple of four needs a singles court, so if
+ * fewer than two of them may play singles, two more rest. `singlesOk` counts the available
+ * players who may play singles; the app's capacity() uses the same rule.
+ */
+export function playingCount(available: number, courts: number, singlesOk = available): number {
+  let playing = Math.max(0, Math.min(4 * courts, available - (available % 2)));
+  if (playing % 4 === 2 && singlesOk < 2) playing -= 2;
+  return playing;
 }
 
 export function planRound({
@@ -198,15 +225,19 @@ export function planRound({
   today = 0,
   random = Math.random,
   weights,
+  avoid = [],
 }: PlanInput): Plan {
   const w = withDefaults(weights);
   const skipping = players.filter((p) => p.skip).map((p) => p.id);
   const available = players.filter((p) => !p.skip);
-  const playing = Math.min(4 * courts, available.length - (available.length % 2));
-  const benched = chooseResting(available, available.length - playing, evening, random);
+  const singlesOk = available.filter((p) => !p.noSingles).length;
+  const playing = playingCount(available.length, courts, singlesOk);
+  // A number of players that needs a singles court must keep two who may play singles.
+  const keep = playing % 4 === 2 ? 2 : 0;
+  const benched = chooseResting(available, available.length - playing, keep, evening, random);
   const active = available.filter((p) => !benched.includes(p.id));
   const singlesSlots = chooseSinglesSlots(active, courts, w);
-  const lineup = findLineup(active, singlesSlots, { evening, history, today, random, w });
+  const lineup = findLineup(active, singlesSlots, { evening, history, today, random, w, avoid });
   return {
     round: evening.round + 1,
     courts: lineup.courts,
@@ -217,8 +248,11 @@ export function planRound({
 
 // Who sits out when there are more players than places: volunteers first, then whoever has
 // rested least. Nobody rests twice in a row, or in the round they arrive, if it can be avoided.
-function chooseResting(available: Player[], count: number, evening: Evening, random: Random): string[] {
+// At least `keep` players who may play singles stay on, so the singles court can be filled.
+function chooseResting(available: Player[], count: number, keep: number, evening: Evening, random: Random): string[] {
   if (count <= 0) return [];
+  const noSingles = new Set(available.filter((p) => p.noSingles).map((p) => p.id));
+  let spare = available.length - noSingles.size - keep;
   return available
     .map((p) => {
       const s = statsFor(evening, p.id);
@@ -229,18 +263,20 @@ function chooseResting(available: Player[], count: number, evening: Evening, ran
       return { id: p.id, key };
     })
     .sort((a, b) => a.key - b.key)
+    .filter(({ id }) => noSingles.has(id) || spare-- > 0)
     .slice(0, count)
     .map((r) => r.id);
 }
 
 function singlesWant(player: Player, w: Weights): number {
+  if (player.noSingles) return 0;
   const want = w.singlesWant[player.pref ?? 'either'];
   return player.energy === 'easy' ? want / 2 : want;
 }
 
 // Each player's fair share of this round's singles places, by how much they want singles. Nobody
 // gets more than one place; what's left over goes to the others in proportion, and players who
-// prefer doubles only share what nobody else can take.
+// prefer doubles only share what nobody else can take. Players who may not play singles get none.
 function singlesShares(players: Player[], singlesSlots: number, w: Weights): number[] {
   const wants = players.map((p) => singlesWant(p, w));
   const shares = wants.map(() => 0);
@@ -258,18 +294,20 @@ function singlesShares(players: Player[], singlesSlots: number, w: Weights): num
       open = open.filter((i) => !full.includes(i));
     }
   }
-  const rest = wants.flatMap((want, i) => (want > 0 ? [] : [i]));
+  const rest = wants.flatMap((want, i) => (want > 0 || players[i].noSingles ? [] : [i]));
   if (left > 1e-9 && rest.length) for (const i of rest) shares[i] = Math.min(1, left / rest.length);
   return shares;
 }
 
 // How many singles places (two per singles court) so that everyone plays and the number of
-// singles places is as close as possible to the demand. Ties go to doubles.
+// singles places is as close as possible to the demand. Ties go to doubles. Never more singles
+// places than players who may play singles.
 function chooseSinglesSlots(players: Player[], courts: number, w: Weights): number {
   const n = players.length;
+  const singlesOk = players.filter((p) => !p.noSingles).length;
   const demand = players.reduce((sum, p) => sum + singlesWant(p, w), 0);
   let best: number | null = null;
-  for (let s = 0; 2 * s <= n; s++) {
+  for (let s = 0; 2 * s <= singlesOk; s++) {
     const doublesPlayers = n - 2 * s;
     if (doublesPlayers % 4 || s + doublesPlayers / 4 > courts) continue;
     if (best === null || Math.abs(2 * s - demand) < Math.abs(best - demand)) best = 2 * s;
@@ -283,6 +321,7 @@ interface Context {
   today: number;
   random: Random;
   w: Weights;
+  avoid: Court[];
 }
 
 // Where each court's players sit in the search's slot array: a singles court uses two slots,
@@ -296,6 +335,8 @@ interface Slot {
 interface CostModel {
   priority: number[];
   rating: number[];
+  /** May not play singles tonight: the search never moves them into a singles slot. */
+  noSingles: boolean[];
   court(slots: number[], slot: Slot): number;
 }
 
@@ -308,7 +349,7 @@ function findLineup(players: Player[], singlesSlots: number, context: Context): 
   for (let start = singlesSlots; start < n; start += 4) layout.push({ type: 'doubles', start, size: 4 });
 
   const iterations = context.w.effort * n;
-  const starts = [greedyStart(n, singlesSlots, model), shuffled([...Array(n).keys()], context.random)];
+  const starts = [greedyStart(n, singlesSlots, model), randomStart(n, singlesSlots, model, context.random)];
   let best = { slots: starts[0], total: Infinity };
   for (const start of starts) {
     const result = anneal(start, layout, model, context.random, iterations);
@@ -340,7 +381,17 @@ function greedyStart(n: number, singlesSlots: number, { priority, rating }: Cost
   return slots;
 }
 
-// Simulated annealing over player swaps. slots[k] is an index into the players array.
+// A random second guess, but with the singles slots taken from players who may play singles.
+// With nobody flagged this is a plain shuffle.
+function randomStart(n: number, singlesSlots: number, { noSingles }: CostModel, random: Random): number[] {
+  const order = shuffled([...Array(n).keys()], random);
+  const singles = order.filter((i) => !noSingles[i]).slice(0, singlesSlots);
+  return [...singles, ...order.filter((i) => !singles.includes(i))];
+}
+
+// Simulated annealing over player swaps. slots[k] is an index into the players array. A swap
+// that would put a player who may not play singles into a singles slot is never tried: that
+// is a rule, not a price, since playing-down costs grow without limit with debt.
 function anneal(start: number[], layout: Slot[], model: CostModel, random: Random, iterations: number) {
   const slots = start.slice();
   const n = slots.length;
@@ -364,6 +415,9 @@ function anneal(start: number[], layout: Slot[], model: CostModel, random: Rando
       // Within a court, only swapping across the net in doubles changes anything.
       const { type, start: first } = layout[ci];
       if (type === 'singles' || (i - first) >> 1 === (j - first) >> 1) continue;
+    } else if ((layout[ci].type === 'singles' && model.noSingles[slots[j]])
+      || (layout[cj].type === 'singles' && model.noSingles[slots[i]])) {
+      continue;
     }
     [slots[i], slots[j]] = [slots[j], slots[i]];
     const newI = model.court(slots, layout[ci]);
@@ -399,7 +453,7 @@ function freshness(lastDay: number | undefined, today: number, w: Weights): numb
 
 // Everything the cost function needs, precomputed per player and per pair so that scoring a
 // court during the search is cheap.
-function costModel(players: Player[], singlesSlots: number, { evening, history, today, w }: Context): CostModel {
+function costModel(players: Player[], singlesSlots: number, { evening, history, today, w, avoid }: Context): CostModel {
   const n = players.length;
   const stats = players.map((p) => statsFor(evening, p.id));
   const shares = singlesShares(players, singlesSlots, w);
@@ -408,9 +462,19 @@ function costModel(players: Player[], singlesSlots: number, { evening, history, 
   const down = energy.map((e, i) => e * (1 + w.debt * stats[i].oppDebt));
   const carry = energy.map((e, i) => e * (1 + w.debt * stats[i].partnerDebt));
   const gapCost = stats.map((s) => w.bigGap * (1 + 2 * s.bigGaps));
-  // How many singles rounds a player is owed, counting this round's fair share.
-  const priority = stats.map((s, i) => s.singlesDue + shares[i] - s.singles);
-  const inSingles = players.map((p, i) => w.type * (0.5 - priority[i]) + (p.pref === 'doubles' ? w.prefersDoubles : 0));
+  // How many singles rounds a player is owed, counting this round's fair share. Players who may
+  // not play singles come last, so the first guess never puts them there.
+  const priority = stats.map((s, i) => (players[i].noSingles ? -1e6 : s.singlesDue + shares[i] - s.singles));
+  // The line-up being replaced, if any: who played singles in it, and who partnered whom.
+  const singlesBefore = new Set(avoid.filter((c) => c.type === 'singles').flatMap((c) => c.sides.flat()));
+  const partnersBefore = new Set(avoid.filter((c) => c.type === 'doubles')
+    .flatMap((c) => c.sides.map(([a, b]) => pairKey(a, b))));
+  const inSingles = players.map((p, i) => {
+    if (p.noSingles) return w.noSingles;
+    return w.type * (0.5 - priority[i])
+      + (p.pref === 'doubles' ? w.prefersDoubles + w.repeatSingles * stats[i].singles : 0)
+      + (singlesBefore.has(p.id) ? w.reshuffle : 0);
+  });
 
   const opp = new Float64Array(n * n);
   const partner = new Float64Array(n * n);
@@ -434,7 +498,8 @@ function costModel(players: Player[], singlesSlots: number, { evening, history, 
         fixed[i * n + j] = fixed[j * n + i] = 1;
       } else {
         partner[i * n + j] = partner[j * n + i] = w.repeatPartner * tonight.partner + w.repeatCross * tonight.opp
-          - w.fresh * freshness(last.partner, today, w) + untested;
+          - w.fresh * freshness(last.partner, today, w) + untested
+          + (partnersBefore.has(key) ? w.reshuffle / 3 : 0);
       }
     }
   }
@@ -472,6 +537,7 @@ function costModel(players: Player[], singlesSlots: number, { evening, history, 
   return {
     priority,
     rating,
+    noSingles: players.map((p) => p.noSingles === true),
     court(slots, { type, start }) {
       return type === 'singles'
         ? singles(slots[start], slots[start + 1])

@@ -3,7 +3,7 @@
 // one plain object, saved as a whole by storage.ts. No React or browser access here, so the
 // tests can run a whole evening through state.ts.
 
-import type { Court, Energy, Evening, History, Player, Pref } from '../engine/engine.ts';
+import { playingCount, type Court, type Energy, type Evening, type History, type Player, type Pref } from '../engine/engine.ts';
 import { RATING, type Rated, type Winner } from '../engine/rating.ts';
 
 /** A training group's id. Groups 1 and 2 are the ones every club starts with. */
@@ -35,7 +35,10 @@ export interface Member {
   rating: number;
   /** Rated matches; the rating is provisional while they're few. */
   matches: number;
+  /** The usual singles/doubles wish. */
   pref: Pref;
+  /** Never plays singles, for now (a long injury, or never does). Only the flag, never a reason. */
+  noSingles?: true;
   /** Fixed competition partner and how often to pair them (0–1), kept on both partners. */
   partnerId?: string;
   partnerShare?: number;
@@ -53,6 +56,12 @@ export interface CheckIn {
   restOk: boolean;
   /** Rests in the next round that starts. */
   skip: boolean;
+  /**
+   * Tonight only, instead of the member's usual `pref` and `noSingles`. Missing means the usual
+   * value; the reducer keeps them only while they differ from it (see tonightsChoice).
+   */
+  pref?: Pref;
+  noSingles?: boolean;
   arrivedAt: number;
   /** Set when the player leaves; cleared if they check in again. */
   leftAt?: number;
@@ -82,7 +91,10 @@ export interface Round {
   number: number;
   courts: Court[];
   resting: string[];
-  /** The players as planRound saw them; recordRound needs the same list. */
+  /**
+   * The players as planRound saw them; recordRound needs the same list. Always exactly those on
+   * a court or resting: a change by hand adds the snapshot of whoever comes in.
+   */
   players: Player[];
   /** Courts the evening had when the round was made (missing in rounds from before). */
   courtsAvailable?: number;
@@ -90,6 +102,8 @@ export interface Round {
   timer: Timer;
   /** One per court. */
   results: CourtResult[];
+  /** Players were swapped or moved by hand (round/swap, round/move), so a shuffle asks first. */
+  edited?: true;
   /** Ratings before this round's results, so the latest round's results can be corrected. */
   ratingsBefore?: Record<string, Rated>;
   plannedAt: number;
@@ -191,6 +205,26 @@ export function isHere(checkIn: CheckIn | undefined): checkIn is CheckIn {
   return checkIn !== undefined && checkIn.leftAt === undefined;
 }
 
+/** Whether the player has been in a round that started tonight, on a court or resting. */
+export function hasPlayedTonight(session: Session, memberId: string): boolean {
+  return session.rounds.some((r) => r.status !== 'planned' && r.players.some((p) => p.id === memberId));
+}
+
+/**
+ * Whether checking out undoes the check-in instead: nothing tonight counted them yet, and the
+ * round being planned doesn't have them on a court (a court can't go a player short).
+ */
+export function mayUndoCheckIn(session: Session, memberId: string): boolean {
+  const planned = latestRound(session);
+  const onCourt = planned?.status === 'planned' && planned.courts.some((c) => c.sides.flat().includes(memberId));
+  return !hasPlayedTonight(session, memberId) && !onCourt;
+}
+
+/** Singles or doubles tonight: tonight's choice on the check-in, or else the member's usual one. */
+export function tonightsChoice(member: Pick<Member, 'pref' | 'noSingles'>, checkIn?: Pick<CheckIn, 'pref' | 'noSingles'>): { pref: Pref; noSingles: boolean } {
+  return { pref: checkIn?.pref ?? member.pref, noSingles: checkIn?.noSingles ?? member.noSingles === true };
+}
+
 /** Everyone checked in and still here, as the engine sees them, in order of arrival. */
 export function tonightsPlayers(state: AppState, session: Session): Player[] {
   const members = new Map(state.members.map((m) => [m.id, m]));
@@ -199,16 +233,19 @@ export function tonightsPlayers(state: AppState, session: Session): Player[] {
     .sort((a, b) => a.arrivedAt - b.arrivedAt)
     .map((c) => {
       const m = members.get(c.memberId)!;
+      const { pref, noSingles } = tonightsChoice(m, c);
       return {
         id: m.id,
         rating: m.rating,
         matches: m.matches,
-        pref: m.pref,
+        pref,
         energy: c.energy,
         partnerId: m.partnerId,
         partnerShare: m.partnerShare,
         restOk: c.energy === 'easy' && c.restOk,
         skip: c.skip,
+        // Only when set, so the rounds' snapshots of everyone else stay as they were.
+        ...(noSingles ? { noSingles: true } : {}),
       };
     });
 }
@@ -222,22 +259,44 @@ export interface Capacity {
   playing: number;
   /** Resting per round, not counting those who skip. */
   resting: number;
-  /** Most singles courts possible with everyone playing. */
+  /** Most singles courts possible with everyone playing, and enough who may play singles. */
   maxSingles: number;
+  /** Not skipping, and not playing singles tonight. */
+  noSingles: number;
+  /** Of those resting, the two more who rest because too few may play singles (0 or 2). */
+  extraRests: number;
   overLimit: boolean;
 }
 
-/** What tonight's numbers mean for the next round: the organiser's view of overbooking. */
-export function capacity(here: number, skipping: number, courts: number, softLimit?: number): Capacity {
+/**
+ * What tonight's numbers mean for the next round: the organiser's view of overbooking.
+ * `singlesOk` counts the players not skipping who may play singles (missing: all of them). The
+ * engine rests two more when too few may play singles for the number playing (playingCount).
+ */
+export function capacity(here: number, skipping: number, courts: number, softLimit?: number, singlesOk?: number): Capacity {
   const available = Math.max(0, here - skipping);
-  const playing = Math.min(4 * courts, available - (available % 2));
-  // s singles and d doubles courts: 2s + 4d = playing and s + d <= courts, so s <= 2·courts − playing/2.
+  const mayPlaySingles = Math.min(available, singlesOk ?? available);
+  const playing = playingCount(available, courts, mayPlaySingles);
+  // s singles and d doubles courts: 2s + 4d = playing and s + d <= courts, so s <= 2·courts − playing/2,
+  // and playing/2 − s = 2d is even, so s has the parity of playing/2.
+  let maxSingles = Math.min(2 * courts - playing / 2, playing / 2, Math.floor(mayPlaySingles / 2));
+  if ((playing / 2 - maxSingles) % 2) maxSingles -= 1;
   return {
     here,
     skipping,
     playing,
     resting: available - playing,
-    maxSingles: Math.min(2 * courts - playing / 2, playing / 2),
+    maxSingles: Math.max(0, maxSingles),
+    noSingles: available - mayPlaySingles,
+    extraRests: playingCount(available, courts) - playing,
     overLimit: softLimit !== undefined && here > softLimit,
   };
+}
+
+/** capacity() for the open evening's next round, counted the way round/plan will see it. */
+export function tonightsCapacity(state: AppState, session: Session): Capacity {
+  const players = tonightsPlayers(state, session);
+  const available = players.filter((p) => !p.skip);
+  const singlesOk = available.filter((p) => !p.noSingles).length;
+  return capacity(players.length, players.length - available.length, session.courts, session.softLimit, singlesOk);
 }

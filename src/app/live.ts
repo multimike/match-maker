@@ -3,13 +3,19 @@
 // small: names and ratings come from the members document, and none of the engine's
 // bookkeeping is in here.
 
-import type { Court, Energy } from '../engine/engine.ts';
-import { isHere, latestRound, openSession, type AppState, type CourtResult, type Group, type RoundStatus, type Timer } from './model.ts';
+import type { Court, Energy, Pref } from '../engine/engine.ts';
+import { isHere, latestRound, openSession, tonightsChoice, type AppState, type CourtResult, type Group, type RoundStatus, type Timer } from './model.ts';
 
 export interface LiveCheckIn {
   energy: Energy;
   restOk: boolean;
   skip: boolean;
+  /**
+   * Tonight's singles/doubles choice: the check-in's, or else the member's usual one. Always
+   * there, so a phone can tell when its change has arrived, also a change back to the usual.
+   */
+  pref: Pref;
+  noSingles: boolean;
   /** Checked in and not gone home. */
   here: boolean;
   /** Rating at the first check-in tonight, for tonight's change. */
@@ -51,6 +57,7 @@ export function liveView(state: AppState): LiveView {
   const session = openSession(state);
   if (!session) return { session: null };
   const ratings = new Map(state.members.map((m) => [m.id, m.rating]));
+  const members = new Map(state.members.map((m) => [m.id, m]));
   const round = latestRound(session);
   return {
     session: {
@@ -64,6 +71,8 @@ export function liveView(state: AppState): LiveView {
         energy: c.energy,
         restOk: c.restOk,
         skip: c.skip,
+        // Deleting a member removes their check-in too, so the fallback is never used.
+        ...tonightsChoice(members.get(id) ?? { pref: 'either' }, c),
         here: isHere(c),
         startRating: c.startRating,
       }])),

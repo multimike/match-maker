@@ -1,5 +1,6 @@
 // A court card: the court number, singles or doubles, the court drawing with the players, and on
-// the organiser's screen the result entry (tap the winning side, optional score).
+// the organiser's screen the result entry (tap the winning side, optional score) or, while
+// changing players, name tags to tap.
 
 import { useEffect, useState } from 'react';
 import type { Court } from '../../engine/engine.ts';
@@ -17,10 +18,16 @@ interface CourtCardProps {
   onResult?: (result: CourtResult) => void;
   upset?: boolean;
   variant?: 'organiser' | 'tv';
+  /** Changing players: tapping a name calls this, and result entry is off. */
+  onTag?: (id: string) => void;
+  selected?: string;
+  /** A short line under the heading, e.g. a player on singles who prefers doubles. */
+  note?: string;
 }
 
-export function CourtCard({ number, court, sides, result, onResult, upset, variant = 'organiser' }: CourtCardProps) {
+export function CourtCard({ number, court, sides, result, onResult: given, upset, variant = 'organiser', onTag, selected, note }: CourtCardProps) {
   const t = useStrings();
+  const onResult = onTag ? undefined : given;
   const level = !!result?.score && winnerFromScore(result.score) === null && result.winner === null;
   return (
     <article className={`court-card court-card--${variant}`} aria-label={t.court(number)}>
@@ -32,6 +39,7 @@ export function CourtCard({ number, court, sides, result, onResult, upset, varia
         </span>
         {upset && <span className="upset-tag">{t.rounds.upset}</span>}
       </header>
+      {note && <p className="court-card-note">{note}</p>}
       <CourtView
         type={court.type}
         sides={sides}
@@ -39,6 +47,8 @@ export function CourtCard({ number, court, sides, result, onResult, upset, varia
         winLabel={t.rounds.win}
         invite={level}
         onPick={onResult && ((side) => onResult(pickWinner(result ?? { winner: null }, side)))}
+        onTag={onTag}
+        selected={selected}
       />
       {onResult && <ScoreEntry result={result ?? { winner: null }} onResult={onResult} level={level} />}
     </article>

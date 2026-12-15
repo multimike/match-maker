@@ -17,6 +17,9 @@ export function capacityLines(t: Strings, c: Capacity, courts: number, softLimit
   else lines.push(t.capacity.rests(c.resting, Math.max(2, Math.round((c.playing + c.resting) / c.resting))));
   if (c.maxSingles > 0) lines.push(t.capacity.singlesRoom(c.maxSingles));
   else lines.push(c.resting > 1 ? t.capacity.noSingles : t.capacity.doublesOnly);
+  // Why two more rest, or else who is out of singles, so the counts above add up.
+  if (c.extraRests > 0) lines.push(t.capacity.tooFewForSingles(c.noSingles));
+  else if (c.noSingles > 0) lines.push(t.capacity.notSingles(c.noSingles));
   if (c.skipping > 0) lines.push(t.capacity.skipping(c.skipping));
   if (c.overLimit && softLimit !== undefined) lines.push(t.capacity.overLimit(softLimit));
   return lines;

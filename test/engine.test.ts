@@ -3,6 +3,7 @@ import {
   newEvening,
   newHistory,
   planRound,
+  playingCount,
   recordHistory,
   recordRound,
   type Evening,
@@ -25,6 +26,7 @@ function makePlayers(count: number, overrides: (i: number) => Partial<Player> = 
 
 const onCourt = (plan: Plan) => plan.courts.flatMap((c) => c.sides.flat());
 const count = (plan: Plan, type: 'singles' | 'doubles') => plan.courts.filter((c) => c.type === type).length;
+const inSingles = (plan: Plan) => plan.courts.filter((c) => c.type === 'singles').flatMap((c) => c.sides.flat());
 
 // Plays a whole evening; arrivals[r] join from round r on.
 function playEvening(players: Player[], courts: number, rounds: number, arrivals: Record<number, Player[]> = {}) {
@@ -161,4 +163,95 @@ test('the same seed gives the same plan', () => {
   const a = planRound({ players, courts: 8, random: seededRandom(9) });
   const b = planRound({ players, courts: 8, random: seededRandom(9) });
   expect(a).toEqual(b);
+});
+
+// 14 players where the strongest is clearly ahead: singles against the next best suits his
+// level best every time, so he used to get the singles court nearly every other round.
+const clearTop = [1750, 1640, 1610, 1580, 1560, 1530, 1510, 1480, 1450, 1430, 1400, 1370, 1340, 1300];
+
+test('forced singles places rotate among players who prefer doubles', () => {
+  // 14 players on 4 courts need one singles court every round.
+  const players = makePlayers(14, (i) => ({ pref: 'doubles', rating: clearTop[i] }));
+  const { plans } = playEvening(players, 4, 8);
+  const singles = new Map<string, number>();
+  for (const plan of plans) {
+    expect(count(plan, 'singles')).toBe(1);
+    for (const id of inSingles(plan)) singles.set(id, (singles.get(id) ?? 0) + 1);
+  }
+  // 16 places for 14 players: almost everyone gets one. (Before, the strongest got 5 and only
+  // 9 players ever played singles.)
+  expect(singles.size).toBeGreaterThanOrEqual(12);
+  expect(Math.max(...singles.values())).toBeLessThanOrEqual(3);
+
+  // With "either" players around, the strongest doubles player gets at most one.
+  const mixed = makePlayers(14, (i) => ({ pref: i % 2 ? 'either' : 'doubles', rating: clearTop[i] }));
+  const top = playEvening(mixed, 4, 8).plans.filter((plan) => inSingles(plan).includes('p01'));
+  expect(top.length).toBeLessThanOrEqual(1);
+});
+
+test('a player with no singles tonight is never put in singles', () => {
+  // The strongest prefers singles but may not play it tonight; the others prefer doubles.
+  const players = makePlayers(14, (i) => (i === 0 ? { pref: 'singles', noSingles: true } : { pref: 'doubles' }));
+  const { plans } = playEvening(players, 4, 8);
+  for (const plan of plans) {
+    expect(count(plan, 'singles')).toBe(1);
+    expect(plan.resting).toEqual([]);
+    expect(inSingles(plan)).not.toContain('p01');
+  }
+});
+
+test('no singles is a rule, even for a player far above everyone whose debt keeps growing', () => {
+  // In doubles the star plays down every round, and with challenge energy that costs more and
+  // more; a price on singles would sooner or later be worth paying. Six on two courts: one singles.
+  for (let seed = 1; seed <= 10; seed++) {
+    const random = seededRandom(seed);
+    const players: Player[] = [
+      { id: 'star', rating: 2100, matches: 50, pref: 'either', energy: 'challenge', noSingles: true },
+      ...makePlayers(5, (i) => ({ rating: 1600 - 50 * i })),
+    ];
+    let evening = newEvening();
+    for (let r = 0; r < 8; r++) {
+      const plan = planRound({ players, courts: 2, evening, random });
+      expect(count(plan, 'singles')).toBe(1);
+      expect(inSingles(plan)).not.toContain('star');
+      evening = recordRound(evening, plan, players);
+    }
+  }
+});
+
+test('too few who may play singles: two more rest instead', () => {
+  // 14 on 4 courts needs a singles court, but only p14 may play singles.
+  const players = makePlayers(14, (i) => ({ noSingles: i < 13 }));
+  const { plans } = playEvening(players, 4, 7);
+  for (const plan of plans) {
+    expect(count(plan, 'singles')).toBe(0);
+    expect(count(plan, 'doubles')).toBe(3);
+    expect(plan.resting).toHaveLength(2);
+  }
+  expect(playingCount(14, 4, 1)).toBe(12);
+  expect(playingCount(14, 4, 2)).toBe(14);
+  expect(playingCount(16, 4, 0)).toBe(16);
+  expect(playingCount(2, 4, 0)).toBe(0);
+
+  // 15 players, only two may play singles: the one who rests is never one of them.
+  const fifteen = makePlayers(15, (i) => ({ noSingles: i < 13 }));
+  for (const plan of playEvening(fifteen, 4, 8).plans) {
+    expect(plan.resting).toHaveLength(1);
+    expect(plan.resting).not.toContain('p14');
+    expect(plan.resting).not.toContain('p15');
+    expect(inSingles(plan).sort()).toEqual(['p14', 'p15']);
+  }
+});
+
+test('shuffling again gives a different singles pair', () => {
+  const players = makePlayers(14, (i) => ({ pref: 'doubles', rating: clearTop[i] }));
+  const random = seededRandom(2);
+  let plan = planRound({ players, courts: 4, random });
+  // Without `avoid` the same best line-up comes back.
+  expect(inSingles(planRound({ players, courts: 4, random }))).toEqual(inSingles(plan));
+  for (let shuffle = 0; shuffle < 4; shuffle++) {
+    const next = planRound({ players, courts: 4, random, avoid: plan.courts });
+    for (const id of inSingles(next)) expect(inSingles(plan)).not.toContain(id);
+    plan = next;
+  }
 });

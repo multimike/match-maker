@@ -2,7 +2,7 @@
 
 The engine was tuned with a simulation before anyone has used it: made-up clubs play whole
 seasons of match nights, and we measure how well every player is served. This page sums up
-what it showed. The full output from the final run is at the end.
+what it showed. The full output from the final tuning run is at the end.
 
 ```bash
 npm install
@@ -76,7 +76,8 @@ about one per player per night at 37, and almost two at 42. With very few player
 matches get more uneven, because there are fewer players near each level.
 
 **5. Preferences are respected.** On a normal night, players who prefer doubles play singles
-in 1% of their matches (11–21% on small nights, when the levels leave no other option).
+in almost none of their matches (3–7% on small nights, when the numbers leave no other
+option; see "Singles rotation" below).
 Players who prefer singles get about half their matches as singles, and "either" players
 about a third. Competition pairs play together in 51% of the rounds they both play (asked
 for: 50%). Nobody has to rest twice in a row.
@@ -94,6 +95,7 @@ members, and checked at 14, 22 and 46. What changed:
 | `partner`, `bigGapPoints` | 0.8, 200 | 1.2, 150 | Fewer very different partners: 0.61 per player per night, was 0.76 |
 | `prefersDoubles` | 2 | 10 | Doubles-preferring players got singles in 3% of matches (now 1%), 21% on small nights (now 15%) |
 | `fixedPair` | 3 | 8 | Competition pairs together 51% of the time (was 48%), 42% on small nights (was 35%) |
+| `prefersDoubles`, `repeatSingles` | 10, 0 | 30, 20 | Forced singles places rotate among doubles-preferring players instead of going to the strongest every other round (see "Singles rotation") |
 
 Side by side over the same 8 seasons with 34 members: challenging matches 67% → 68%, the
 worst-served 10% 41% → 46%, partner similar or slightly better 61% → 65%, lopsided matches
@@ -107,6 +109,54 @@ Two problems found along the way were fixed in the engine: fixed pairs were char
 "same partner again" cost (which would have split them up after two rounds together), and
 leftover singles places on small nights now go to "either" players before anyone who prefers
 doubles.
+
+## Singles rotation
+
+With 14 players on 4 courts one court has to be singles every round. In use, the strongest
+player, who prefers doubles, got it in about half the rounds, nearly always against the
+second strongest, and "Shuffle again" gave the same pair. The reason: he can never play up,
+so his challenge debt keeps growing and singles is the cheapest place to spend it, while the
+penalty for a doubles-preferring player in singles was a flat 10 that never grew. On a night
+where everyone prefers doubles a flat penalty cancels out altogether.
+
+Now `prefersDoubles` is 30, and each singles a doubles-preferring player has already played
+tonight adds `repeatSingles` (20) to the next. Measured over 40 evenings of 8 rounds with 14
+players on 4 courts (singles per evening for the strongest player, before → after):
+
+| Night | Before | After |
+|---|---|---|
+| Half prefer doubles, half either | 3.8 (max 4) | 1.0 (max 1), the other doubles players 0 |
+| Everyone prefers doubles | 5.5 (max 6) | 2.0; everyone else 1, one other 2 (16 places for 14 players) |
+| Only he prefers doubles | 3.0 | 0.9, about as much as the "either" players |
+
+The strongest here is 110 points ahead of the next. A player much further ahead (160 points
+or more) still gets up to 4 singles of 8 on an all-doubles night, because every doubles
+court costs him even more.
+
+In the full simulation the share of doubles-preferring players' matches in singles fell from
+21% to 7% at 14 members and from 11% to 3% at 22 (1% to 0% at 34). Comparing seeds 1–3
+before and after, most other numbers moved within run-to-run noise. A few moved the same way
+in all three, a little: the same partner again (34 members 0.51–0.58 → 0.54–0.64 per player
+per night), and on small nights partners a little less similar (14 members 61–68% → 58–64%)
+and competition pairs together a little less (31–46% → 27–41%). That is the price of no longer
+putting the hard-to-fit players in singles. The full output below is from before this change.
+
+Two related additions that the simulation doesn't exercise:
+
+- **Shuffle again** passes the planned round it replaces to `planRound` (`avoid`). Putting a
+  player in singles again costs `reshuffle` (15), and a pair of partners kept from it a
+  third of that. Before, consecutive shuffles of the 14-player nights above gave the same
+  singles pair in 58–200 of 200 tries depending on the round (all 200 in the first round of
+  the all-doubles night); now never. The new line-up costs about 2 more (0.5–8) than the best
+  one, on line-ups costing 1–100.
+- **No singles tonight** (`Player.noSingles`) is a rule, not a weight: such a player never
+  plays singles and isn't counted for singles places. The search never moves them into a
+  singles slot. A large cost alone wasn't enough: a strong player's cost of playing down in
+  doubles grows without limit with debt, and a flagged 2100 among 1400–1600 players with
+  challenge energy ended up in singles in 56 of 160 rounds. If the number playing needs a singles
+  court (2 more than a multiple of 4) and fewer than two of them may play singles, two more
+  rest (`playingCount`): 14 players on 4 courts with 13 flagged play 3 doubles courts with 2
+  resting.
 
 ## Caveats
 

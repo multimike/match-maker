@@ -38,7 +38,11 @@ not court time:
   Everyone changes court at the same time.
 - The organiser opens an evening. Players check in. Each round: generate, show the courts,
   play, enter results.
-- Players can check in and out at any time (late arrivals, early leavers).
+- Players can check in and out at any time (late arrivals, early leavers). Checking out before
+  they've been in a round that started (on a court or resting) undoes the check-in, so a tap by
+  mistake leaves no trace; after that they stay on the evening as gone home.
+- Tonight's tiles show each checked-in player's singles/doubles choice as a small court icon, or
+  "no singles" when they don't play singles tonight.
 - **"Skip next round"** button for a breather.
 - **Energy level for the night**, chosen at check-in:
   - 💪 Challenge me: prefer tougher opponents.
@@ -82,10 +86,16 @@ assignment with the lowest total cost.
 
 1. **Split courts** between singles and doubles so that everyone plays if possible. Hand
    out singles fairly over the evening, weighted by each player's preference (singles /
-   doubles / either).
+   doubles / either). The preference is a wish: someone who prefers doubles plays singles
+   only when the numbers leave no one else, and then each singles they have already played
+   tonight makes the next one costlier, so those places rotate instead of always going to
+   the player whose level fits singles best. **No singles tonight** (an injury, a
+   competition tomorrow) is a rule: that player is never put in singles.
 2. **Choose who rests**, if overbooked or the count is odd: volunteers first ("skip next
    round", then easy-night players who opted in), then whoever has rested least. Late
-   arrivals count as already rested. Never twice in a row.
+   arrivals count as already rested. Never twice in a row. A number of players that needs a
+   singles court (14 on 4 courts) with fewer than two who may play singles means two more
+   rest; those who may play singles are then not rested away.
 3. **Build the matches.** The cost is made of:
    - **Opponent level:** prefer equal or stronger opponents. In every match someone is the
      stronger side, so this is balanced over the evening with a per-player *challenge
@@ -151,7 +161,8 @@ a PWA is optional).
 - **Self-added players** are flagged as new for the organiser to confirm (duplicates,
   names).
 - **Every week after (~3 s):** scan → one big "I'm here" button with the energy level
-  (default Normal).
+  (default Normal). Singles / doubles and "no singles tonight" can be changed there too, for
+  tonight only; they start from the usual values.
 - **Fallbacks:** the organiser checks in players without a phone. Results can be entered
   by a partner or opponent. On a new phone, pick your name again.
 - Fixed pairs and level adjustments are handled by the organiser, not in player
@@ -197,12 +208,14 @@ Stylish and inviting, slightly playful, and unmistakably badminton:
 
 - **groups:** name, starting rating, hide ratings from players.
 - **members:** name, rating, matches played (provisional until ~10), training group,
-  singles/doubles preference, fixed partner and how often, status (new / confirmed),
-  consent date.
+  singles/doubles preference, doesn't play singles (only the flag, never the reason), fixed
+  partner and how often, status (new / confirmed), consent date.
 - **sessions:** date, courts, round length, soft limit, `cap` (empty for now), state, and the
   training groups expected (their players are listed for check-in; anyone can still check in).
 - **registrations** (later): session, member. Kept separate from check-ins.
-- **checkIns:** session, member, energy level, arrived / left, skip next round.
+- **checkIns:** session, member, energy level, arrived / left, skip next round, and tonight's
+  singles/doubles preference and "no singles tonight", kept only while they differ from the
+  member's usual values.
 - **rounds:** session, number, courts (type and teams), resting players.
 - **results:** round, court, winning side, optional score.
 
@@ -219,10 +232,25 @@ How the first version of the app works, where it settles details the notes above
 - **Sound** (2-minute warning, buzzer, a whistle when a round starts) plays from the TV
   window once its "Start TV mode" button has been tapped, otherwise from the organiser's
   window, never both.
-- **Rounds:** make a round, shuffle again if needed, start it (this starts the timer), then
-  tap the winning side per court. A round's results are saved together, which updates
-  ratings (`rateRound`), the evening (`recordRound`) and the history (`recordHistory`).
-  The latest saved round can be corrected until the next one is saved.
+- **Rounds:** make a round, shuffle again if needed (a shuffle avoids the singles players and
+  partners of the line-up it replaces, so it really gives a different one), start it (this
+  starts the timer), then tap the winning side per court. A round's results are saved
+  together, which updates ratings (`rateRound`), the evening (`recordRound`) and the history
+  (`recordHistory`). The latest saved round can be corrected until the next one is saved.
+- **Changing players by hand:** in a planned round, tap a name and then the one to swap
+  with: two players on courts (either side), a resting player, or someone checked in who
+  isn't in the round. A sticky bar names the picked player and can also rest them or take
+  them out of the round; a court never goes short. While a round is on, the same works
+  behind "Change players" (result entry is off meanwhile), for an injury or a late arrival.
+  Courts keep their number and type, the round keeps its id, and the round's player list
+  always matches who is on a court or resting, so saving rates and records the line-up that
+  played. A swap during play clears the touched courts' results, after asking if one was
+  entered; putting someone out of singles tonight on a singles court asks first. Someone who
+  went home and is swapped off a court leaves the round rather than resting. "Skip next
+  round" is used up when a round starts with the player off a court (resting, taken out or
+  not in it), never by a swap, since a planned round can still be shuffled or thrown away.
+  Shuffling an edited round asks first. Phones send which side they're on with a result, so one sent
+  just before a swap across the net is dropped (deploy the rules before the app).
 - **Scores** are optional and stored with the result. Ratings use only the winner for now;
   the simulation found that the score adds little.
 - **Friendly evenings:** chosen when opening the evening. Same matchmaking, timer and
@@ -236,6 +264,14 @@ How the first version of the app works, where it settles details the notes above
   screen asks to shuffle again.
 - **"Skip next round"** is used up when the next round starts. Rounds that were never saved
   are dropped when the evening ends.
+- **Singles or doubles tonight:** the member form sets the usual preference and "doesn't
+  play singles" (an injury that lasts weeks). The player on their phone, or the organiser in
+  the player sheet on Tonight, can change both for tonight only; a new usual value from the
+  member form replaces tonight's for that field. A change reaches the next round made or
+  shuffled. A round already made stays as it is: the Round screen says when someone on a
+  singles court can't play singles any more, and more softly when someone else changed.
+  "No singles tonight" shows on the player's tile; so does tonight's preference when it
+  isn't the usual one. Phones send the choice only when it differs from the usual values.
 - **Data** is kept in the browser's localStorage behind `src/app/storage.ts` until the cloud
   is set up (step 3). Settings has a backup download and restore.
 - **Updates** to the app wait for the organiser to reload, so a new version never restarts
@@ -278,7 +314,8 @@ in step 2.
   new phone, your preference and consent; then "I'm here!" with your energy for the night.
   During the evening: your court as a big number with the court drawn from above, the
   timer, and tapping who won; resting rounds; after each round, the result and your rating
-  change. Skip next round, change energy and check out are always there.
+  change. Skip next round, change energy, singles/doubles for tonight and check out are always
+  there.
 - **New players** are added as soon as they sign up, marked "New" until an organiser
   confirms them in the member form, where duplicates can also be deleted.
 - **Security rules** (`firestore.rules`) are tested against the Firestore emulator

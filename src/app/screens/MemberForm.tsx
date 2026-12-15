@@ -1,5 +1,5 @@
-// Adding and editing a member: name, training group, singles/doubles preference, competition
-// partner, and (for existing members) a rating nudge.
+// Adding and editing a member: name, training group, singles/doubles preference (and whether
+// they play singles at all), competition partner, and (for existing members) a rating nudge.
 
 import { useId, useState } from 'react';
 import type { Pref } from '../../engine/engine.ts';
@@ -32,13 +32,14 @@ export function MemberForm({ member, name: initialName = '', onClose, onAdded }:
   const [name, setName] = useState(member?.name ?? initialName);
   const [group, setGroup] = useState<Group>(member?.group ?? groups[0]?.id ?? 1);
   const [pref, setPref] = useState<Pref>(member?.pref ?? 'either');
+  const [noSingles, setNoSingles] = useState(member?.noSingles === true);
   const [partnerId, setPartnerId] = useState<string | null>(member?.partnerId ?? null);
   const [share, setShare] = useState(member?.partnerShare ?? 0.5);
   const [rating, setRating] = useState(member ? Math.round(member.rating) : 0);
   const formId = useId();
 
   const others = members.filter((m) => m.id !== member?.id).sort((a, b) => a.name.localeCompare(b.name, t.locale));
-  const input: MemberInput = { name, group, pref, partnerId, partnerShare: share };
+  const input: MemberInput = { name, group, pref, noSingles, partnerId, partnerShare: share };
   const nudged = member && rating !== Math.round(member.rating) ? rating : undefined;
 
   const submit = () => {
@@ -122,6 +123,11 @@ export function MemberForm({ member, name: initialName = '', onClose, onAdded }:
               ),
             }))}
           />
+          <label className="toggle">
+            <input type="checkbox" checked={noSingles} onChange={(e) => setNoSingles(e.target.checked)} />
+            <span>{t.form.noSingles}</span>
+          </label>
+          <span className="field-hint">{t.form.noSinglesHint}</span>
         </Field>
 
         <Field label={t.form.partner} htmlFor={`${formId}-partner`}>

@@ -91,6 +91,11 @@ GitHub Pages at **https://match.ikanos.se** on every push to `main`. One-time se
 - DNS: a `CNAME` record for `match.ikanos.se` pointing to `multimike.github.io`.
 - Once the certificate is issued, tick **Enforce HTTPS**.
 
+The Firestore rules (`firestore.rules`) are not part of the Action. When a change touches
+them, run `npm run deploy:rules` **before** pushing to `main`: the new rules accept what both
+the old and the new app send, but the old rules refuse what the new app sends (a phone's
+result with its side, tonight's singles/doubles choice).
+
 ## Phones and the cloud
 
 Phones need a Firebase project (free Spark plan) for the club's data. One-time setup:

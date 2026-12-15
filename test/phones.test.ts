@@ -36,7 +36,7 @@ function organiser() {
 
 const add = (name: string, group: 1 | 2 = 1): Action => ({
   type: 'member/add',
-  member: { name, group, pref: 'either', partnerId: null, partnerShare: 0.5 },
+  member: { name, group, pref: 'either', partnerId: null, partnerShare: 0.5, noSingles: false },
 });
 const idOf = (state: AppState, name: string) => state.members.find((m) => m.name === name)!.id;
 
@@ -52,7 +52,7 @@ test('signing up on a phone adds a new member with consent, once', () => {
   expect(o.state.members[0].status).toBe('confirmed');
 
   // The organiser's own form can't add a second member with the same id either.
-  o.do({ type: 'member/add', id: 'phone1', member: { name: 'Other', group: 1, pref: 'either', partnerId: null, partnerShare: 0.5 } });
+  o.do({ type: 'member/add', id: 'phone1', member: { name: 'Other', group: 1, pref: 'either', partnerId: null, partnerShare: 0.5, noSingles: false } });
   expect(o.state.members).toHaveLength(1);
 
   // A group the phone saw that has been removed since: the club's first group instead.
@@ -86,12 +86,40 @@ test('check-in, energy, skip and check-out from a phone, only while an evening i
   o.phone({ type: 'update', memberId: anna, energy: 'challenge' });
   expect(openSession(o.state)!.checkIns[anna]).toMatchObject({ energy: 'challenge', restOk: false });
 
+  // Checking out before any round has started undoes the check-in.
   o.phone({ type: 'checkOut', memberId: anna });
-  expect(openSession(o.state)!.checkIns[anna].leftAt).toBeTypeOf('number');
+  expect(openSession(o.state)!.checkIns[anna]).toBeUndefined();
   // Not here any more: updates are dropped until they check in again.
   expect(requestActions(o.state, { type: 'update', memberId: anna, skip: false })).toEqual([]);
   o.phone({ type: 'checkIn', memberId: anna, energy: 'normal', restOk: false });
   expect(openSession(o.state)!.checkIns[anna].leftAt).toBeUndefined();
+});
+
+test('tonight’s singles/doubles choice from a phone, at check-in and later, only while here', () => {
+  const o = organiser().do(add('Anna'), add('Bo'));
+  const anna = idOf(o.state, 'Anna');
+  o.do({ type: 'session/open', courts: 2, roundMinutes: 12 });
+  const checkIn = () => openSession(o.state)!.checkIns[anna];
+  const live = () => liveView(o.state).session!.checkIns[anna];
+
+  o.phone({ type: 'checkIn', memberId: anna, energy: 'normal', restOk: false, pref: 'doubles', noSingles: true });
+  expect(checkIn()).toMatchObject({ pref: 'doubles', noSingles: true });
+  expect(live()).toMatchObject({ pref: 'doubles', noSingles: true });
+
+  // Back to the usual: the live view says so, so the phone's pending change clears.
+  o.phone({ type: 'update', memberId: anna, noSingles: false });
+  expect(checkIn()).not.toHaveProperty('noSingles');
+  expect(live()).toMatchObject({ pref: 'doubles', noSingles: false });
+  o.phone({ type: 'update', memberId: anna, pref: 'either' });
+  expect(checkIn()).not.toHaveProperty('pref');
+  expect(live()).toMatchObject({ pref: 'either', noSingles: false });
+  // Values that aren't a choice are left out (the security rules refuse them anyway).
+  const bad = { type: 'update', memberId: anna, pref: 'mixed', noSingles: 'yes' } as unknown as PlayerRequest;
+  expect(requestActions(o.state, bad)).toEqual([{ type: 'checkIn/update', memberId: anna }]);
+
+  // Not here: dropped.
+  o.phone({ type: 'checkOut', memberId: anna });
+  expect(requestActions(o.state, { type: 'update', memberId: anna, pref: 'singles' })).toEqual([]);
 });
 
 test('players enter results for their own court while the round is on', () => {
@@ -121,6 +149,34 @@ test('players enter results for their own court while the round is on', () => {
   // Once the organiser has saved the round, corrections are theirs.
   o.do({ type: 'round/save' });
   expect(requestActions(o.state, result(mine, { winner: 0 }))).toEqual([]);
+});
+
+test('after a swap, results from a player no longer on that court, or that side, are dropped', () => {
+  const o = organiser().do(...['Anna', 'Bo', 'Cleo', 'Dan', 'Ebba'].map((n) => add(n)));
+  o.do({ type: 'session/open', courts: 1, roundMinutes: 12 });
+  for (const m of o.state.members) o.phone({ type: 'checkIn', memberId: m.id, energy: 'normal', restOk: false });
+  o.do({ type: 'round/plan' }, { type: 'round/start' });
+  const round = () => latestRound(openSession(o.state))!;
+  const r = round();
+  const [a] = r.courts[0].sides[0];
+  const [b] = r.courts[0].sides[1];
+  const resting = r.resting[0];
+  const result = (memberId: string, side?: 0 | 1): PlayerRequest =>
+    ({ type: 'result', memberId, roundId: r.id, court: 0, winner: 0, ...(side === undefined ? {} : { side }) });
+  expect(requestActions(o.state, result(a, 0))).toHaveLength(1);
+  expect(requestActions(o.state, result(a))).toHaveLength(1); // an older phone, without the side
+
+  // A and B swap across the net: A's "my side won" sent from the old side is the wrong way round.
+  o.do({ type: 'round/swap', roundId: r.id, a, b });
+  expect(round().courts[0].sides[1]).toContain(a);
+  expect(requestActions(o.state, result(a, 0))).toEqual([]);
+  expect(requestActions(o.state, result(a, 1))).toHaveLength(1);
+
+  // Swapped off the court: nothing from them counts any more.
+  o.do({ type: 'round/swap', roundId: r.id, a, b: resting });
+  expect(requestActions(o.state, result(a))).toEqual([]);
+  expect(requestActions(o.state, result(a, 1))).toEqual([]);
+  expect(requestActions(o.state, result(resting, 1))).toHaveLength(1);
 });
 
 test('the live view shows phones tonight without the engine bookkeeping', () => {

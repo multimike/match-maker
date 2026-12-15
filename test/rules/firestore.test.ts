@@ -177,6 +177,16 @@ describe('requests from phones', () => {
     await assertSucceeds(send({ type: 'checkOut' }));
   });
 
+  test('tonight’s singles/doubles choice at check-in and in changes, with sensible values', async () => {
+    await assertSucceeds(send({ type: 'checkIn', energy: 'normal', restOk: false, pref: 'either', noSingles: true }));
+    await assertSucceeds(send({ type: 'update', pref: 'doubles' }));
+    await assertSucceeds(send({ type: 'update', noSingles: false }));
+    await assertFails(send({ type: 'update', pref: 'mixed' }));
+    await assertFails(send({ type: 'update', noSingles: 'yes' }));
+    await assertFails(send({ type: 'checkIn', energy: 'normal', restOk: false, noSingles: 1 }));
+    await assertFails(send({ type: 'checkOut', noSingles: true }));
+  });
+
   test('sign-up and profile need consent and sensible values', async () => {
     await assertSucceeds(send({ type: 'signup', name: 'Anna', group: 2, pref: 'doubles', consent: true }));
     await assertFails(send({ type: 'signup', name: 'Anna', group: 2, pref: 'doubles' }));
@@ -188,14 +198,19 @@ describe('requests from phones', () => {
     await assertFails(send({ type: 'profile', consent: false }));
   });
 
-  test('results: winner or null, and an optional score of two numbers', async () => {
+  test('results: winner or null, an optional score of two numbers, and the optional side', async () => {
     const result = { type: 'result', roundId: 'round1', court: 2, winner: 1 };
     await assertSucceeds(send(result));
     await assertSucceeds(send({ ...result, winner: null }));
     await assertSucceeds(send({ ...result, score: [14, 15] }));
+    await assertSucceeds(send({ ...result, side: 0 }));
+    await assertSucceeds(send({ ...result, side: 1, score: [21, 18] }));
     await assertFails(send({ ...result, score: [14, 15, 16] }));
     await assertFails(send({ ...result, court: '2' }));
     await assertFails(send({ ...result, winner: 2 }));
+    await assertFails(send({ ...result, side: 2 }));
+    await assertFails(send({ ...result, side: '0' }));
+    await assertFails(send({ ...result, side: null }));
   });
 
   test('refused: someone else’s member or uid, extra fields, bad values, client time', async () => {
