@@ -203,6 +203,12 @@ export interface PlanInput {
   weights?: WeightOverrides;
   /** The planned round this one replaces ("Shuffle again"): the new one avoids repeating it. */
   avoid?: Court[];
+  /**
+   * Use as many courts as the players can fill, even if that means more singles than they
+   * wish for. The number playing stays the same; only the split between singles and doubles
+   * changes (see courtUse).
+   */
+  fillCourts?: boolean;
 }
 
 /**
@@ -217,6 +223,55 @@ export function playingCount(available: number, courts: number, singlesOk = avai
   return playing;
 }
 
+/** What the courts can hold for a round: see courtUse. */
+export interface CourtUse {
+  /** Players in the round (playingCount). */
+  playing: number;
+  /** The most courts the round can use, and how many of those are then singles courts. */
+  most: number;
+  singles: number;
+  /**
+   * The most courts if everyone could play singles. More than `most` when it's players who may
+   * not play singles tonight, not the number of players, that leaves courts free.
+   */
+  mostAnySingles: number;
+}
+
+/**
+ * The split that uses the most courts, for the same rules as planRound: `available` players not
+ * skipping, `singlesOk` of whom may play singles. With 2s + 4d players on s singles and d
+ * doubles courts, s + d = players/4 + s/2 grows with s, so the most singles courts the players
+ * and the courts allow is also the split that uses the most courts. A round without fillCourts
+ * may use fewer, when the players would rather play doubles. When some must rest, this assumes
+ * none of them is needed for singles; the rest order may say otherwise, so for a round that's
+ * been planned pass the players it put on court.
+ */
+export function courtUse(available: number, courts: number, singlesOk = available): CourtUse {
+  const playing = playingCount(available, courts, singlesOk);
+  const fill = (mayPlaySingles: number) => {
+    const n = playingCount(available, courts, mayPlaySingles);
+    const s = mostSingles(n, courts, mayPlaySingles);
+    return { courts: s + (n - 2 * s) / 4, singles: s };
+  };
+  const best = fill(singlesOk);
+  return { playing, most: best.courts, singles: best.singles, mostAnySingles: fill(available).courts };
+}
+
+// Every number of singles courts that lets all `n` players play on at most `courts` courts,
+// fewest first, without more singles places than players who may play singles.
+function singlesSplits(n: number, courts: number, singlesOk: number): number[] {
+  const splits: number[] = [];
+  for (let s = 0; 2 * s <= Math.min(n, singlesOk); s++) {
+    const doublesPlayers = n - 2 * s;
+    if (doublesPlayers % 4 === 0 && s + doublesPlayers / 4 <= courts) splits.push(s);
+  }
+  return splits;
+}
+
+function mostSingles(n: number, courts: number, singlesOk: number): number {
+  return singlesSplits(n, courts, singlesOk).at(-1) ?? 0;
+}
+
 export function planRound({
   players,
   courts,
@@ -226,17 +281,19 @@ export function planRound({
   random = Math.random,
   weights,
   avoid = [],
+  fillCourts = false,
 }: PlanInput): Plan {
   const w = withDefaults(weights);
   const skipping = players.filter((p) => p.skip).map((p) => p.id);
   const available = players.filter((p) => !p.skip);
   const singlesOk = available.filter((p) => !p.noSingles).length;
   const playing = playingCount(available.length, courts, singlesOk);
-  // A number of players that needs a singles court must keep two who may play singles.
+  // A number of players that needs a singles court must keep two who may play singles. Filling
+  // the courts doesn't keep more: the rest order comes first (see chooseResting).
   const keep = playing % 4 === 2 ? 2 : 0;
-  const benched = chooseResting(available, available.length - playing, keep, evening, random);
+  const benched = chooseResting(available, available.length - playing, keep, evening, random, fillCourts);
   const active = available.filter((p) => !benched.includes(p.id));
-  const singlesSlots = chooseSinglesSlots(active, courts, w);
+  const singlesSlots = chooseSinglesSlots(active, courts, w, fillCourts);
   const lineup = findLineup(active, singlesSlots, { evening, history, today, random, w, avoid });
   return {
     round: evening.round + 1,
@@ -249,14 +306,19 @@ export function planRound({
 // Who sits out when there are more players than places: volunteers first, then whoever has
 // rested least. Nobody rests twice in a row, or in the round they arrive, if it can be avoided.
 // At least `keep` players who may play singles stay on, so the singles court can be filled.
-function chooseResting(available: Player[], count: number, keep: number, evening: Evening, random: Random): string[] {
+// Filling the courts only breaks ties: among players whose turn to rest it equally is, one who
+// may not play singles rests first, so more who may are left for the singles courts. Nobody
+// rests out of turn or twice in a row for it.
+function chooseResting(available: Player[], count: number, keep: number, evening: Evening, random: Random, fillCourts = false): string[] {
   if (count <= 0) return [];
   const noSingles = new Set(available.filter((p) => p.noSingles).map((p) => p.id));
   let spare = available.length - noSingles.size - keep;
   return available
     .map((p) => {
       const s = statsFor(evening, p.id);
+      // The random part stays under ½, so the tie-break can't jump a whole rest.
       let key = s.rests + random() / 2;
+      if (fillCourts && p.noSingles) key -= 0.5;
       if (p.restOk) key -= 10;
       if (s.arrived === evening.round && evening.round > 0) key += 50;
       if (s.restedLast) key += 100;
@@ -301,15 +363,15 @@ function singlesShares(players: Player[], singlesSlots: number, w: Weights): num
 
 // How many singles places (two per singles court) so that everyone plays and the number of
 // singles places is as close as possible to the demand. Ties go to doubles. Never more singles
-// places than players who may play singles.
-function chooseSinglesSlots(players: Player[], courts: number, w: Weights): number {
+// places than players who may play singles. Filling the courts takes the split that uses the
+// most courts instead; there is only one (see courtUse), so the demand doesn't come into it.
+function chooseSinglesSlots(players: Player[], courts: number, w: Weights, fillCourts: boolean): number {
   const n = players.length;
   const singlesOk = players.filter((p) => !p.noSingles).length;
+  if (fillCourts) return 2 * mostSingles(n, courts, singlesOk);
   const demand = players.reduce((sum, p) => sum + singlesWant(p, w), 0);
   let best: number | null = null;
-  for (let s = 0; 2 * s <= singlesOk; s++) {
-    const doublesPlayers = n - 2 * s;
-    if (doublesPlayers % 4 || s + doublesPlayers / 4 > courts) continue;
+  for (const s of singlesSplits(n, courts, singlesOk)) {
     if (best === null || Math.abs(2 * s - demand) < Math.abs(best - demand)) best = 2 * s;
   }
   return best ?? 0;

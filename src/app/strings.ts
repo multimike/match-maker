@@ -168,6 +168,20 @@ const sv = {
     correct: 'Rätta resultat',
     correctHint: 'Den senaste omgången kan rättas tills nästa är sparad.',
     showTv: 'Visa på TV',
+    // Courts a round leaves free, and "use every court" for the rest of the evening.
+    free: 'Ledig',
+    freeFill: (courts: number, singles: number) =>
+      `Att använda ${courts === 1 ? 'den' : 'dem'} ger ${singles === 1 ? 'en singelmatch' : `${singles} singelmatcher`}, fler än spelarna önskar.`,
+    freeSingles: 'Det skulle behöva fler som kan spela singel.',
+    freeAllPlay: 'Alla spelar redan.',
+    freePlayers: 'Det skulle behöva fler spelare.',
+    useCourts: (n: number): string => (n === 1 ? 'Använd banan' : 'Använd banorna'),
+    fillConfirm: { title: 'Använda alla banor?', message: 'En ny uppställning görs och dina byten försvinner.' },
+    fillOn: (all: boolean): string => (all ? 'Alla banor används ikväll.' : 'Så många banor som möjligt används resten av kvällen.'),
+    leaveFree: 'Låt banor stå lediga',
+    leaveConfirm: { title: 'Låta banor stå lediga?', message: 'En ny uppställning görs och dina byten försvinner.' },
+    filledSaid: 'Banorna fylls resten av kvällen.',
+    leftFreeSaid: 'Banor får stå lediga igen.',
   },
 
   tv: {
@@ -568,6 +582,19 @@ const en: Strings = {
     correct: 'Correct results',
     correctHint: 'The latest round can be corrected until the next one is saved.',
     showTv: 'Show on TV',
+    free: 'Free',
+    freeFill: (courts, singles) =>
+      `Using ${courts === 1 ? 'it' : 'them'} means ${singles === 1 ? 'one singles match' : `${singles} singles matches`}, more than the players wish for.`,
+    freeSingles: 'It would need more players who can play singles.',
+    freeAllPlay: 'Everyone is already playing.',
+    freePlayers: 'It would need more players.',
+    useCourts: (n) => (n === 1 ? 'Use the court' : 'Use the courts'),
+    fillConfirm: { title: 'Use every court?', message: 'A new line-up is made and your changes will be lost.' },
+    fillOn: (all) => (all ? 'Every court is used tonight.' : 'As many courts as possible are used for the rest of the evening.'),
+    leaveFree: 'Leave courts free',
+    leaveConfirm: { title: 'Leave courts free?', message: 'A new line-up is made and your changes will be lost.' },
+    filledSaid: 'The courts are filled for the rest of the evening.',
+    leftFreeSaid: 'Courts may be left free again.',
   },
 
   tv: {

@@ -3,7 +3,7 @@
 // one plain object, saved as a whole by storage.ts. No React or browser access here, so the
 // tests can run a whole evening through state.ts.
 
-import { playingCount, type Court, type Energy, type Evening, type History, type Player, type Pref } from '../engine/engine.ts';
+import { courtUse, playingCount, type Court, type Energy, type Evening, type History, type Player, type Pref } from '../engine/engine.ts';
 import { RATING, type Rated, type Winner } from '../engine/rating.ts';
 
 /** A training group's id. Groups 1 and 2 are the ones every club starts with. */
@@ -126,6 +126,11 @@ export interface Session {
   cap: null;
   /** Friendly evening: same matchmaking, but results don't change ratings or the history. */
   friendly?: boolean;
+  /**
+   * Use every court the players can fill tonight, even with more singles than they wish for
+   * (planRound's fillCourts). Kept for the rest of the evening, also when the courts change.
+   */
+  fillCourts?: true;
   state: 'open' | 'closed';
   checkIns: Record<string, CheckIn>;
   rounds: Round[];
@@ -299,4 +304,56 @@ export function tonightsCapacity(state: AppState, session: Session): Capacity {
   const available = players.filter((p) => !p.skip);
   const singlesOk = available.filter((p) => !p.noSingles).length;
   return capacity(players.length, players.length - available.length, session.courts, session.softLimit, singlesOk);
+}
+
+/**
+ * The evening's courts a round leaves free, numbered after the ones it uses, and why they're
+ * free. Only a planned round that still fits tonight (the same players, choices and courts) is
+ * explained, from the players it put on court: filling the courts doesn't change who rests, so
+ * they are the ones a round made again would have. Once something has changed, the round's
+ * notice says to shuffle, and what a shuffle would leave free isn't known yet.
+ */
+export interface FreeCourts {
+  numbers: number[];
+  /** Whether the numbers below say anything: false for a round that's on, done, or out of date. */
+  explained: boolean;
+  /** The first `fill` of them "use every court" would use (none while it's on)... */
+  fill: number;
+  /** ...with this many singles courts in all. */
+  singles: number;
+  /** Of the rest, the first `needSingles` would need more players who may play singles; the others more players. */
+  needSingles: number;
+  /** Everyone not skipping already plays, so "more players" means more checking in. */
+  allPlay: boolean;
+}
+
+export function freeCourts(state: AppState, session: Session, round: Round): FreeCourts {
+  const planned = round.status === 'planned';
+  const total = planned ? session.courts : round.courtsAvailable ?? round.courts.length;
+  const used = round.courts.length;
+  const numbers = Array.from({ length: Math.max(0, total - used) }, (_, i) => used + i + 1);
+  const none = { numbers, explained: false, fill: 0, singles: 0, needSingles: 0, allPlay: true };
+  const tonight = new Map(tonightsPlayers(state, session).map((p) => [p.id, p]));
+  if (!planned || numbers.length === 0 || !stillFits(round, session, tonight)) return none;
+  const onCourt = round.courts.flatMap((c) => c.sides.flat());
+  const use = courtUse(onCourt.length, total, onCourt.filter((id) => !tonight.get(id)?.noSingles).length);
+  return {
+    numbers,
+    explained: true,
+    fill: session.fillCourts ? 0 : Math.max(0, use.most - used),
+    singles: use.singles,
+    needSingles: Math.max(0, use.mostAnySingles - Math.max(use.most, used)),
+    allPlay: onCourt.length === [...tonight.values()].filter((p) => !p.skip).length,
+  };
+}
+
+// The round was made for tonight as it is: the same courts, and the same players with the same
+// skip and singles choices.
+function stillFits(round: Round, session: Session, tonight: Map<string, Player>): boolean {
+  if (round.courtsAvailable !== undefined && round.courtsAvailable !== session.courts) return false;
+  if (round.players.length !== tonight.size) return false;
+  return round.players.every((p) => {
+    const now = tonight.get(p.id);
+    return now !== undefined && !now.skip === !p.skip && !now.noSingles === !p.noSingles;
+  });
 }

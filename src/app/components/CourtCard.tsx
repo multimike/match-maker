@@ -1,6 +1,6 @@
 // A court card: the court number, singles or doubles, the court drawing with the players, and on
 // the organiser's screen the result entry (tap the winning side, optional score) or, while
-// changing players, name tags to tap.
+// changing players, name tags to tap. A court the round leaves free gets a dashed card of its own.
 
 import { useEffect, useState } from 'react';
 import type { Court } from '../../engine/engine.ts';
@@ -51,6 +51,36 @@ export function CourtCard({ number, court, sides, result, onResult: given, upset
         selected={selected}
       />
       {onResult && <ScoreEntry result={result ?? { winner: null }} onResult={onResult} level={level} />}
+    </article>
+  );
+}
+
+interface FreeCourtCardProps {
+  number: number;
+  /** Why the court is free, in one short line. */
+  reason?: string;
+  /** A button that puts the court to use. */
+  action?: { label: string; onClick: () => void };
+}
+
+/** A court of the evening's that the round leaves free, after the ones it uses. */
+export function FreeCourtCard({ number, reason, action }: FreeCourtCardProps) {
+  const t = useStrings();
+  return (
+    <article className="court-card court-card--organiser court-card--free" aria-label={`${t.court(number)}: ${t.rounds.free}`}>
+      <header className="court-card-head">
+        <span className="court-number" aria-hidden="true">{number}</span>
+        <span className="court-card-title">
+          <span className="court-card-name">{t.court(number)}</span>
+          <span className="court-card-type">{t.rounds.free}</span>
+        </span>
+      </header>
+      {reason && <p className="court-card-reason">{reason}</p>}
+      {action && (
+        <button type="button" className="button button--quiet court-card-use" onClick={action.onClick}>
+          {action.label}
+        </button>
+      )}
     </article>
   );
 }

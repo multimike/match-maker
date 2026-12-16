@@ -72,6 +72,8 @@ export type Action =
   /** `groups`: the training groups expected tonight; missing means everyone. */
   | { type: 'session/open'; courts: number; roundMinutes: number; softLimit?: number; friendly?: boolean; groups?: Group[] }
   | { type: 'session/update'; courts?: number; roundMinutes?: number; softLimit?: number | null; groups?: Group[] | null }
+  /** Use every court for the rest of the evening, or let courts stand free again. Replans a planned round. */
+  | { type: 'session/fillCourts'; on: boolean }
   | { type: 'session/close' }
   | { type: 'checkIn'; memberId: string }
   /** `pref` and `noSingles` are for tonight only; the usual values are the member's. */
@@ -235,6 +237,8 @@ export function reduce(state: AppState, action: Action, env: Env): AppState {
 
     case 'session/update':
       return updateSession(state, (s) => ({
+        // "Use every court" stays on for the rest of the evening, also with a new number of
+        // courts: the planned round says to shuffle, and a shuffle then fills them too.
         ...s,
         courts: action.courts ?? s.courts,
         roundMinutes: action.roundMinutes ?? s.roundMinutes,
@@ -244,6 +248,18 @@ export function reduce(state: AppState, action: Action, env: Env): AppState {
         rounds: action.roundMinutes === undefined ? s.rounds : s.rounds.map((r) =>
           r.status === 'planned' ? { ...r, timer: newTimer(action.roundMinutes!) } : r),
       }));
+
+    case 'session/fillCourts': {
+      const session = openSession(state);
+      if (!session) return state;
+      const next = updateSession(state, (s) => {
+        if (action.on) return { ...s, fillCourts: true };
+        const { fillCourts: _off, ...rest } = s;
+        return rest;
+      });
+      // The round being planned follows straight away, like Shuffle again; one that's on stays.
+      return latestRound(session)?.status === 'planned' ? reduce(next, { type: 'round/plan' }, env) : next;
+    }
 
     case 'session/close':
       return closeSession(state, env.now);
@@ -309,6 +325,7 @@ export function reduce(state: AppState, action: Action, env: Env): AppState {
         random: env.random,
         // Shuffle again: the new line-up should differ from the one it replaces.
         avoid: latest?.status === 'planned' ? latest.courts : undefined,
+        fillCourts: session.fillCourts === true,
       });
       const round: Round = {
         id: env.id(),

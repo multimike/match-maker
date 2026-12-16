@@ -1,17 +1,18 @@
 // The round: make it, start it, run the timer, and enter who won. Players can be swapped by
 // hand: straight away while the round is planned, behind "Change players" while it's on. After
 // saving, the round's results stay up (with rating changes) until the next round is made, and
-// can be corrected.
+// can be corrected. Courts the round leaves free are shown too, with why, and on a planned round
+// a way to use them for the rest of the evening.
 
 import { useEffect, useRef, useState } from 'react';
 import { Avatar } from '../components/Avatar.tsx';
-import { CourtCard } from '../components/CourtCard.tsx';
+import { CourtCard, FreeCourtCard } from '../components/CourtCard.tsx';
 import type { Tag } from '../components/CourtView.tsx';
 import { Confetti } from '../components/Shuttle.tsx';
 import { useConfirm } from '../components/ui.tsx';
 import { capacityLines, joinNames, signed } from '../format.ts';
 import { go, openTvWindow, useNow } from '../hooks.ts';
-import { isHere, latestRound, openSession, tonightsCapacity, tonightsChoice, tonightsPlayers, type AppState, type Round, type Session } from '../model.ts';
+import { freeCourts, isHere, latestRound, openSession, tonightsCapacity, tonightsChoice, tonightsPlayers, type AppState, type FreeCourts, type Round, type Session } from '../model.ts';
 import { isUpset } from '../results.ts';
 import { lineupChange, placeOf, type LineupAction, type LineupChange } from '../state.ts';
 import { useAppState, useDispatch } from '../store.ts';
@@ -72,12 +73,12 @@ function NextRound({ session, last }: { session: Session; last?: Round }) {
           </button>
         </div>
       </header>
-      {last && <RoundSummary round={last} />}
+      {last && <RoundSummary session={session} round={last} />}
     </div>
   );
 }
 
-function RoundSummary({ round }: { round: Round }) {
+function RoundSummary({ session, round }: { session: Session; round: Round }) {
   const t = useStrings();
   const state = useAppState();
   const dispatch = useDispatch();
@@ -112,11 +113,15 @@ function RoundSummary({ round }: { round: Round }) {
             onResult={correcting ? (result) => dispatch({ type: 'result/set', roundId: round.id, court: i, result }) : undefined}
           />
         ))}
+        <FreeCourtCards free={freeCourts(state, session, round)} />
       </div>
       <Resting ids={round.resting} state={state} />
     </section>
   );
 }
+
+/** What to say after "use every court" or "leave courts free" remade the round being planned. */
+let afterFill: string | null = null;
 
 function ActiveRound({ session, round }: { session: Session; round: Round }) {
   const t = useStrings();
@@ -178,6 +183,23 @@ function ActiveRound({ session, round }: { session: Session; round: Round }) {
   };
   const shuffle = async () => {
     if (!round.edited || (await confirm({ ...t.rounds.shuffleConfirm, ok: t.rounds.shuffle }))) dispatch({ type: 'round/plan' });
+  };
+  const free = freeCourts(state, session, round);
+  // "Use every court" or not, for the rest of the evening: the planned round is made again, and
+  // this screen with it (it's keyed by the round). The new one says what changed and puts the focus
+  // on Shuffle again, since the button pressed went with the old round.
+  const shuffleButton = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (!afterFill) return;
+    setSaid(afterFill);
+    afterFill = null;
+    shuffleButton.current?.focus();
+  }, []);
+  const fillCourts = async (on: boolean) => {
+    const ask = on ? { ...t.rounds.fillConfirm, ok: t.rounds.useCourts(free.fill) } : { ...t.rounds.leaveConfirm, ok: t.rounds.leaveFree };
+    if (round.edited && !(await confirm(ask))) return;
+    afterFill = on ? t.rounds.filledSaid : t.rounds.leftFreeSaid;
+    dispatch({ type: 'session/fillCourts', on });
   };
 
   // Asks before a swap clears a result, or puts someone out of singles tonight on a singles court.
@@ -245,7 +267,7 @@ function ActiveRound({ session, round }: { session: Session; round: Round }) {
           </button>
           {!playing && (
             <>
-              <button type="button" className="button button--quiet" onClick={shuffle}>
+              <button type="button" className="button button--quiet" ref={shuffleButton} onClick={shuffle}>
                 {t.rounds.shuffle}
               </button>
               <button type="button" className="button button--primary button--big" onClick={() => dispatch({ type: 'round/start' })}>
@@ -296,6 +318,15 @@ function ActiveRound({ session, round }: { session: Session; round: Round }) {
         <p className="field-hint change-hint" aria-live="polite">{said || t.rounds.changeHint}</p>
       )}
 
+      {!playing && session.fillCourts && (
+        <p className="fill-note">
+          <span>{t.rounds.fillOn(free.numbers.length === 0)}</span>
+          <button type="button" className="link-button" onClick={() => void fillCourts(false)}>
+            {t.rounds.leaveFree}
+          </button>
+        </p>
+      )}
+
       <div className="court-grid">
         {round.courts.map((court, i) => (
           <CourtCard
@@ -310,6 +341,7 @@ function ActiveRound({ session, round }: { session: Session; round: Round }) {
             {...tagProps}
           />
         ))}
+        <FreeCourtCards free={free} onFill={playing ? undefined : () => void fillCourts(true)} />
       </div>
 
       <Resting ids={round.resting} state={state} note={(id) => (gone(id) ? t.rounds.goneNote : undefined)} {...tagProps} />
@@ -351,6 +383,27 @@ function ActiveRound({ session, round }: { session: Session; round: Round }) {
       </footer>
     </div>
   );
+}
+
+/**
+ * The courts the round leaves free. On a planned round that still fits tonight the first of each
+ * kind says why: using them means more singles than the players wish for (with a button to use
+ * them anyway), too few may play singles, or there are too few players. Otherwise they're only
+ * shown as free: a round that's on or done, or one the notice above says to shuffle.
+ */
+function FreeCourtCards({ free, onFill }: { free: FreeCourts; onFill?: () => void }) {
+  const t = useStrings();
+  const { numbers, explained, fill, singles, needSingles, allPlay } = free;
+  const why = (i: number) => {
+    if (!explained) return {};
+    if (i < fill) {
+      if (i > 0) return {};
+      return { reason: t.rounds.freeFill(fill, singles), action: onFill && { label: t.rounds.useCourts(fill), onClick: onFill } };
+    }
+    if (i < fill + needSingles) return i === fill ? { reason: t.rounds.freeSingles } : {};
+    return i === fill + needSingles ? { reason: allPlay ? t.rounds.freeAllPlay : t.rounds.freePlayers } : {};
+  };
+  return numbers.map((number, i) => <FreeCourtCard key={`free:${number}`} number={number} {...why(i)} />);
 }
 
 /**

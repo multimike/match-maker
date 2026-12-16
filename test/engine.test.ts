@@ -1,5 +1,6 @@
 import { expect, test } from 'vitest';
 import {
+  courtUse,
   newEvening,
   newHistory,
   planRound,
@@ -254,4 +255,85 @@ test('shuffling again gives a different singles pair', () => {
     for (const id of inSingles(next)) expect(inSingles(plan)).not.toContain(id);
     plan = next;
   }
+});
+
+test('filling the courts uses every court the players can fill; without it the wish decides', () => {
+  // 14 who would rather play doubles on 5 courts: 3 doubles + 1 singles leaves court 5 free,
+  // 2 doubles + 3 singles fills all five.
+  const players = makePlayers(14, () => ({ pref: 'doubles' }));
+  for (let seed = 1; seed <= 5; seed++) {
+    const plain = planRound({ players, courts: 5, random: seededRandom(seed) });
+    expect([count(plain, 'doubles'), count(plain, 'singles')]).toEqual([3, 1]);
+    const filled = planRound({ players, courts: 5, random: seededRandom(seed), fillCourts: true });
+    expect([count(filled, 'doubles'), count(filled, 'singles')]).toEqual([2, 3]);
+    expect(filled.resting).toEqual([]);
+  }
+  expect(courtUse(14, 5)).toEqual({ playing: 14, most: 5, singles: 3, mostAnySingles: 5 });
+
+  // The same players over a whole evening: every round fills the courts, and nobody rests.
+  let evening = newEvening();
+  const random = seededRandom(3);
+  for (let r = 0; r < 6; r++) {
+    const plan = planRound({ players, courts: 5, evening, random, fillCourts: true });
+    expect(plan.courts).toHaveLength(5);
+    evening = recordRound(evening, plan, players);
+  }
+});
+
+test('filling the courts never puts more in singles than may play singles, and never adds players', () => {
+  // Only four of 14 may play singles: two singles courts at most, and two would leave ten for
+  // doubles, which don't make whole fours. So 3 doubles + 1 singles is the most it can do.
+  const four = makePlayers(14, (i) => ({ pref: 'doubles', noSingles: i >= 4 }));
+  const plan = planRound({ players: four, courts: 5, random: seededRandom(1), fillCourts: true });
+  expect(plan.courts).toHaveLength(4);
+  expect(courtUse(14, 5, 4)).toEqual({ playing: 14, most: 4, singles: 1, mostAnySingles: 5 });
+  // Six who may: three singles courts, all of them for those six.
+  const six = makePlayers(14, (i) => ({ pref: 'doubles', noSingles: i >= 6 }));
+  const filled = planRound({ players: six, courts: 5, random: seededRandom(1), fillCourts: true });
+  expect(count(filled, 'singles')).toBe(3);
+  for (const id of inSingles(filled)) expect(six.find((p) => p.id === id)!.noSingles).toBeFalsy();
+
+  // 15 players: one still rests, and it's never one of the six the singles courts need.
+  const fifteen = makePlayers(15, (i) => ({ pref: 'doubles', noSingles: i >= 6 }));
+  for (let seed = 1; seed <= 8; seed++) {
+    const p = planRound({ players: fifteen, courts: 5, random: seededRandom(seed), fillCourts: true });
+    expect(p.resting).toHaveLength(1);
+    expect(count(p, 'singles')).toBe(3);
+  }
+
+  // Too few players for every court: 7 on 5 courts can't fill more than three (all singles).
+  expect(courtUse(7, 5)).toEqual({ playing: 6, most: 3, singles: 3, mostAnySingles: 3 });
+  expect(courtUse(20, 5)).toEqual({ playing: 20, most: 5, singles: 0, mostAnySingles: 5 });
+  expect(courtUse(0, 5)).toEqual({ playing: 0, most: 0, singles: 0, mostAnySingles: 0 });
+  // Nobody may play singles: 14 on 5 courts is 12 on three doubles courts.
+  expect(courtUse(14, 5, 0)).toEqual({ playing: 12, most: 3, singles: 0, mostAnySingles: 5 });
+});
+
+test('filling the courts keeps the rest order: one who may not play singles still rests in turn', () => {
+  // Seven on three courts, one of them injured: one rests each round. Resting the injured one
+  // would give three singles courts, but nobody rests twice in a row or out of turn for it.
+  for (const [n, courts] of [[7, 3], [9, 4], [11, 5], [13, 6]]) {
+    const players = makePlayers(n, (i) => ({ noSingles: i === 0 }));
+    let evening = newEvening();
+    const random = seededRandom(n);
+    const rested: string[] = [];
+    for (let r = 0; r < n; r++) {
+      const plan = planRound({ players, courts, evening, random, fillCourts: true });
+      expect(plan.resting).toHaveLength(1);
+      for (const id of inSingles(plan)) expect(id).not.toBe(players[0].id);
+      rested.push(...plan.resting);
+      evening = recordRound(evening, plan, players);
+    }
+    // Everyone rests once in n rounds, the injured one first: their turn is the tie-break.
+    expect(new Set(rested).size).toBe(n);
+    expect(rested[0]).toBe(players[0].id);
+  }
+});
+
+test('without fillCourts the split is the one closest to the wish, as before', () => {
+  // Fourteen happy with either: half want singles, and 3 singles + 2 doubles is closest.
+  const either = planRound({ players: makePlayers(14), courts: 5, random: seededRandom(1) });
+  expect(count(either, 'singles')).toBe(3);
+  const fill = planRound({ players: makePlayers(14), courts: 5, random: seededRandom(1), fillCourts: true });
+  expect(fill.courts.map((c) => c.type)).toEqual(either.courts.map((c) => c.type));
 });

@@ -2,7 +2,7 @@ import { expect, test } from 'vitest';
 import { seededRandom } from '../src/engine/random.ts';
 import { recordRound } from '../src/engine/engine.ts';
 import { RATING, rateRound } from '../src/engine/rating.ts';
-import { capacity, emptyState, hidesRating, isExpected, latestRound, openSession, ranking, tonightsCapacity, tonightsPlayers, type AppState } from '../src/app/model.ts';
+import { capacity, emptyState, freeCourts, hidesRating, isExpected, latestRound, openSession, ranking, tonightsCapacity, tonightsPlayers, type AppState } from '../src/app/model.ts';
 import { isUpset, pickWinner, resultFromScore, winnerFromScore } from '../src/app/results.ts';
 import { reduce, type Action, type MemberInput } from '../src/app/state.ts';
 import { addTime, finishTimer, newTimer, pauseTimer, remaining, resumeTimer, startTimer, timerPhase } from '../src/app/timer.ts';
@@ -728,4 +728,104 @@ test('swapping an injured player for a late arrival mid-round keeps them in the 
   expect(session(o.state).checkIns[injured].leftAt).toBeTypeOf('number');
   o.do({ type: 'round/save' });
   expect(o.state.members.find((m) => m.id === eva)!.matches).toBe(0); // no result entered for the court
+});
+
+test('“use every court” fills the free court for the rest of the evening, also when the courts change', () => {
+  // 14 who would rather play doubles on 5 courts: 3 doubles + 1 singles, court 5 free.
+  const o = organiser();
+  o.do(...Array.from({ length: 14 }, (_, i) => member(`P${i + 1}`, 1, { pref: 'doubles' })));
+  o.do({ type: 'session/open', courts: 5, roundMinutes: 12 });
+  for (const m of o.state.members) o.do({ type: 'checkIn', memberId: m.id });
+  o.do({ type: 'round/plan' });
+  const first = round(o.state);
+  expect(first.courts).toHaveLength(4);
+  expect(freeCourts(o.state, session(o.state), first)).toEqual({ numbers: [5], explained: true, fill: 1, singles: 3, needSingles: 0, allPlay: true });
+
+  // Turned on: the planned round is made again, differently, with all five courts.
+  o.do({ type: 'session/fillCourts', on: true });
+  expect(session(o.state).fillCourts).toBe(true);
+  expect(session(o.state).rounds).toHaveLength(1);
+  expect(round(o.state).id).not.toBe(first.id);
+  expect(round(o.state).courts).toHaveLength(5);
+  expect(freeCourts(o.state, session(o.state), round(o.state)).numbers).toEqual([]);
+
+  // Every round of the evening after that uses them too.
+  for (let r = 0; r < 3; r++) {
+    o.do({ type: 'round/start' }, { type: 'round/save' }, { type: 'round/plan' });
+    expect(round(o.state).courts).toHaveLength(5);
+  }
+
+  // A round that's on stays as it is; the next one follows the choice.
+  o.do({ type: 'round/start' });
+  const playing = round(o.state);
+  o.do({ type: 'session/fillCourts', on: false });
+  expect(session(o.state).fillCourts).toBeUndefined();
+  expect(round(o.state)).toBe(playing);
+  o.do({ type: 'round/save' }, { type: 'round/plan' });
+  expect(round(o.state).courts).toHaveLength(4);
+
+  // Off again from a planned round: made again with a court free.
+  o.do({ type: 'session/fillCourts', on: true });
+  expect(round(o.state).courts).toHaveLength(5);
+  o.do({ type: 'session/fillCourts', on: false });
+  expect(round(o.state).courts).toHaveLength(4);
+
+  // It's for the rest of the evening, also with another number of courts: the planned round
+  // isn't explained until it's shuffled, and the shuffle fills the new courts too.
+  o.do({ type: 'session/fillCourts', on: true });
+  o.do({ type: 'session/update', courts: 5, roundMinutes: 10 });
+  expect(session(o.state).fillCourts).toBe(true);
+  o.do({ type: 'session/update', courts: 6 });
+  expect(session(o.state).fillCourts).toBe(true);
+  expect(freeCourts(o.state, session(o.state), round(o.state))).toMatchObject({ numbers: [6], explained: false, fill: 0 });
+  o.do({ type: 'round/plan' });
+  // 14 on six courts: 6 singles + 2 doubles would be 20 players, so 5 singles + 1 doubles.
+  expect(round(o.state).courts).toHaveLength(6);
+});
+
+test('a free court is only explained while the planned round still fits tonight', () => {
+  // 12 who'd rather play doubles on 5 courts: three doubles. Four more come: a shuffle alone
+  // would use court 4 for doubles, so nothing offers singles for it until then.
+  const o = organiser();
+  o.do(...Array.from({ length: 16 }, (_, i) => member(`P${i + 1}`, 1, { pref: 'doubles' })));
+  o.do({ type: 'session/open', courts: 5, roundMinutes: 12 });
+  for (const m of o.state.members.slice(0, 12)) o.do({ type: 'checkIn', memberId: m.id });
+  o.do({ type: 'round/plan' });
+  expect(freeCourts(o.state, session(o.state), round(o.state))).toMatchObject({ numbers: [4, 5], explained: true, fill: 2, singles: 4 });
+  for (const m of o.state.members.slice(12)) o.do({ type: 'checkIn', memberId: m.id });
+  expect(freeCourts(o.state, session(o.state), round(o.state))).toEqual({
+    numbers: [4, 5], explained: false, fill: 0, singles: 0, needSingles: 0, allPlay: true,
+  });
+  o.do({ type: 'round/plan' });
+  expect(round(o.state).courts).toHaveLength(4);
+  expect(freeCourts(o.state, session(o.state), round(o.state))).toMatchObject({ numbers: [5], explained: true, fill: 1, singles: 2 });
+
+  // A new choice to skip, or not to play singles, also needs a shuffle first.
+  o.do({ type: 'checkIn/update', memberId: idOf(o.state, 'P1'), noSingles: true });
+  expect(freeCourts(o.state, session(o.state), round(o.state)).explained).toBe(false);
+});
+
+test('a free court says why: too few players, or too few who may play singles', () => {
+  const o = organiser();
+  o.do(...Array.from({ length: 14 }, (_, i) => member(`P${i + 1}`, 1, { pref: 'doubles', noSingles: i >= 4 })));
+  o.do({ type: 'session/open', courts: 8, roundMinutes: 12 });
+  for (const m of o.state.members) o.do({ type: 'checkIn', memberId: m.id });
+  o.do({ type: 'round/plan' });
+  // Four may play singles: 3 doubles + 1 singles is all there can be. If all 14 could, seven
+  // singles courts would take them; the eighth would need more players as well.
+  let r = round(o.state);
+  expect(r.courts).toHaveLength(4);
+  expect(freeCourts(o.state, session(o.state), r)).toEqual({ numbers: [5, 6, 7, 8], explained: true, fill: 0, singles: 1, needSingles: 3, allPlay: true });
+  o.do({ type: 'session/fillCourts', on: true });
+  expect(round(o.state).courts).toHaveLength(4);
+
+  // Once it's on, a round that's on or done only shows the courts it had as free.
+  o.do({ type: 'round/start' });
+  r = round(o.state);
+  expect(freeCourts(o.state, session(o.state), r)).toMatchObject({ numbers: [5, 6, 7, 8], explained: false, fill: 0, needSingles: 0 });
+
+  // One who checks in and isn't in the round yet: an odd one out, so not everyone plays.
+  o.do({ type: 'round/save' }, member('P15', 1, { pref: 'doubles', noSingles: true }));
+  o.do({ type: 'checkIn', memberId: idOf(o.state, 'P15') }, { type: 'round/plan' });
+  expect(freeCourts(o.state, session(o.state), round(o.state))).toMatchObject({ fill: 0, needSingles: 3, allPlay: false });
 });

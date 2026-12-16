@@ -272,6 +272,26 @@ button.court-half:focus-visible {
   font-weight: 700;
 }
 
+/* A court the round leaves free: the card's outline only, so the courts in use stand out. */
+.court-card--free {
+  border-style: dashed;
+  background: transparent;
+}
+
+.court-card--free .court-number {
+  background: var(--rule);
+  color: var(--ink-soft);
+}
+
+.court-card-reason {
+  color: var(--ink-soft);
+  font-size: 0.9375rem;
+}
+
+.court-card-use {
+  justify-self: start;
+}
+
 .upset-tag {
   margin-left: auto;
   padding: 0.2em 0.7em;

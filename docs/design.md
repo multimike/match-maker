@@ -90,7 +90,14 @@ assignment with the lowest total cost.
    only when the numbers leave no one else, and then each singles they have already played
    tonight makes the next one costlier, so those places rotate instead of always going to
    the player whose level fits singles best. **No singles tonight** (an injury, a
-   competition tomorrow) is a rule: that player is never put in singles.
+   competition tomorrow) is a rule: that player is never put in singles. The split closest to
+   the wish can leave a court free: 14 who would rather play doubles on 5 courts play 3
+   doubles and 1 singles, not 2 doubles and 3 singles. **Use every court** (`fillCourts`)
+   takes the split that uses the most courts instead. There is only one: with 2s + 4d
+   players, s + d grows with s, so it is the one with the most singles courts the courts and
+   the players who may play singles allow. The number playing is the same either way, and so
+   is the rest order: among players whose turn to rest it equally is, one who may not play
+   singles rests first, but nobody rests out of turn or twice in a row to fill a court.
 2. **Choose who rests**, if overbooked or the count is odd: volunteers first ("skip next
    round", then easy-night players who opted in), then whoever has rested least. Late
    arrivals count as already rested. Never twice in a row. A number of players that needs a
@@ -258,6 +265,18 @@ How the first version of the app works, where it settles details the notes above
   only tonight's bookkeeping (rests, singles) is kept, so the evening stays fair. A friendly
   evening left open is closed the next day when an organiser opens the app, or when a new
   evening is opened, so it can't hold up a club night.
+- **Free courts:** a round shows the evening's courts it doesn't use after the ones it
+  does, as dashed cards numbered after them (TV and phones show only the courts in use). On
+  a planned round the first free card says why (`freeCourts` in `model.ts`, from the players
+  the round put on court): using it would mean more singles than the players wish for, with a
+  "Use the court" button; too few may play singles; or there are too few players. Once the
+  players, their choices or the courts have changed, the round's notice says to shuffle and
+  the free cards give no reason until then. The button turns on "use every court" for the rest
+  of the evening (`session/fillCourts`) and makes the planned round again like Shuffle
+  again, asking first if it was edited. While it's on, a line on the planned round says so,
+  with "Leave courts free" to turn it off the same way. It stays on when the number of
+  courts changes; the next shuffle fills them too. Rounds that are on or done show free
+  courts without reasons.
 - **Courts changing mid-evening:** the number of courts can change at any time and applies
   from the next round made. A round already made remembers how many courts there were; if
   the change matters (it used every court and more came, or it no longer fits), the Round

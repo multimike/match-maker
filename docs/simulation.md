@@ -157,6 +157,9 @@ Two related additions that the simulation doesn't exercise:
   court (2 more than a multiple of 4) and fewer than two of them may play singles, two more
   rest (`playingCount`): 14 players on 4 courts with 13 flagged play 3 doubles courts with 2
   resting.
+- **Use every court** (`PlanInput.fillCourts`) is the organiser's choice for an evening and
+  off by default, so the simulation's evenings and every number above are unchanged by it.
+  It changes only how many courts are singles, never how many play.
 
 ## Caveats
 
